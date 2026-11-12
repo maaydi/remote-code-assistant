@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import os
+import subprocess
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from git_sync.consumer.client import ProducerClient
+from git_sync.producer.server import create_app
+from git_sync.producer.service import ProducerService
+
+TOKEN = "test-token-0123456789abcdef"
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8"
+    ).stdout
+
+
+def write(repo: Path, rel: str, data: bytes | str) -> Path:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    path.write_bytes(data)
+    return path
+
+
+def init_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-q", "-b", "main")
+    git(path, "config", "user.email", "test@example.com")
+    git(path, "config", "user.name", "Test")
+    git(path, "config", "core.autocrlf", "false")
+    git(path, "config", "commit.gpgsign", "false")
+    return path
+
+
+def commit_all(repo: Path, message: str = "commit") -> None:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+
+
+def tree_snapshot(root: Path) -> dict[str, bytes]:
+    """All files in the working tree (excluding .git) with their bytes."""
+    result: dict[str, bytes] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            full = Path(dirpath) / name
+            result[full.relative_to(root).as_posix()] = full.read_bytes()
+    return result
+
+
+def can_symlink(tmp_path: Path) -> bool:
+    try:
+        os.symlink("target", tmp_path / "__probe_link")
+    except (OSError, NotImplementedError):
+        return False
+    os.unlink(tmp_path / "__probe_link")
+    return True
+
+
+INITIAL_FILES = {
+    "README.md": "# demo\n",
+    "src/services/user_service.py": "def user():\n    return 1\n",
+    "src/legacy/old_service.py": "OLD = True\n",
+    "src/api/old_route.py": "ROUTE = '/old'\n",
+    "docs/guide.txt": "guide\n",
+}
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A producer repository with one commit."""
+    root = init_repo(tmp_path / "producer" / "my-app")
+    for rel, content in INITIAL_FILES.items():
+        write(root, rel, content)
+    commit_all(root, "initial")
+    return root
+
+
+@pytest.fixture
+def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
+    """Producer and consumer clones sharing the same initial commit."""
+    origin = init_repo(tmp_path / "origin" / "my-app")
+    for rel, content in INITIAL_FILES.items():
+        write(origin, rel, content)
+    commit_all(origin, "initial")
+    producer = tmp_path / "producer" / "my-app"
+    consumer = tmp_path / "consumer" / "my-app"
+    for target in (producer, consumer):
+        target.parent.mkdir(parents=True)
+        git(target.parent, "clone", "-q", "-c", "core.autocrlf=false", str(origin), target.name)
+        git(target, "config", "core.autocrlf", "false")
+        git(target, "config", "user.email", "test@example.com")
+        git(target, "config", "user.name", "Test")
+    return producer, consumer
+
+
+def make_service(root: Path, **kwargs: int) -> ProducerService:
+    return ProducerService(
+        root,
+        max_file_bytes=kwargs.get("max_file_bytes", 100 * 1024 * 1024),
+        max_total_bytes=kwargs.get("max_total_bytes", 1024 * 1024 * 1024),
+    )
+
+
+@pytest.fixture
+def client_factory() -> Iterator[Callable[..., ProducerClient]]:
+    """Build a ProducerClient talking in-process to a producer app for ``root``."""
+    clients: list[ProducerClient] = []
+
+    def factory(root: Path, token: str = TOKEN, **service_kwargs: int) -> ProducerClient:
+        app = create_app(make_service(root, **service_kwargs), TOKEN)
+        client = ProducerClient("http://testserver", token, http_client=TestClient(app))
+        clients.append(client)
+        return client
+
+    yield factory
+    for client in clients:
+        client.close()
+
+
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never pick up the developer's real configuration or environment."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("APPDATA", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    for key in list(os.environ):
+        if key.startswith("GIT_SYNC_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
