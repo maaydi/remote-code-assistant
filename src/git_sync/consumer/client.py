@@ -19,6 +19,9 @@ M = TypeVar("M", bound=BaseModel)
 
 
 class ProducerClient:
+    service_label = "producer"
+    token_env = "GIT_SYNC_TOKEN"
+
     def __init__(
         self,
         base_url: str,
@@ -29,7 +32,7 @@ class ProducerClient:
         http_client: httpx.Client | None = None,
     ) -> None:
         if not base_url.startswith(("http://", "https://")):
-            raise ProducerError(f"producer URL must start with http:// or https://: {base_url!r}")
+            raise ProducerError(f"{self.service_label} URL must start with http:// or https://: {base_url!r}")
         self.base_url = base_url.rstrip("/")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         if http_client is None:
@@ -69,22 +72,24 @@ class ProducerClient:
         try:
             response = self._http.request(method, path, **kwargs)
         except httpx.TimeoutException as exc:
-            raise ProducerUnavailableError(f"timed out talking to producer at {self.base_url}") from exc
+            raise ProducerUnavailableError(f"timed out talking to {self.service_label} at {self.base_url}") from exc
         except httpx.TransportError as exc:
             raise ProducerUnavailableError(
-                f"cannot reach producer at {self.base_url}: {exc.__class__.__name__}: {exc}"
+                f"cannot reach {self.service_label} at {self.base_url}: {exc.__class__.__name__}: {exc}"
             ) from exc
 
         if response.status_code == 401:
-            raise AuthenticationError("producer rejected the token (HTTP 401); check --token / GIT_SYNC_TOKEN")
+            raise AuthenticationError(
+                f"{self.service_label} rejected the token (HTTP 401); check --token / {self.token_env}"
+            )
         if response.status_code == 409:
-            raise RemoteConcurrentModificationError(f"producer: {self._detail(response)}")
+            raise RemoteConcurrentModificationError(f"{self.service_label}: {self._detail(response)}")
         if response.status_code >= 400:
-            raise ProducerError(f"producer returned HTTP {response.status_code}: {self._detail(response)}")
+            raise ProducerError(f"{self.service_label} returned HTTP {response.status_code}: {self._detail(response)}")
         try:
             return model.model_validate_json(response.content)
         except ValidationError as exc:
-            raise ProducerError(f"invalid response from producer for {path}: {exc}") from exc
+            raise ProducerError(f"invalid response from {self.service_label} for {path}: {exc}") from exc
 
     @staticmethod
     def _detail(response: httpx.Response) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -87,16 +88,27 @@ _ERRORS = {
 }
 
 
-def create_app(service: ProducerService, token: str, *, max_request_bytes: int = 1024 * 1024) -> FastAPI:
+def create_app(
+    service: ProducerService,
+    token: str,
+    *,
+    max_request_bytes: int = 1024 * 1024,
+    project_dependency: Callable[..., None] | None = None,
+    service_name: str = "git-sync-producer",
+    version: str = __version__,
+) -> FastAPI:
     app = FastAPI(
         title="git-sync producer",
-        version=__version__,
+        version=version,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,  # do not advertise the API surface to unauthenticated clients
     )
     app.add_middleware(RequestSizeLimitMiddleware, max_bytes=max_request_bytes)
     auth = Depends(TokenAuthenticator(token))
+    protected = [auth]
+    if project_dependency is not None:
+        protected.append(Depends(project_dependency))
 
     @app.exception_handler(ConcurrentModificationError)
     async def _concurrent(_: Request, exc: ConcurrentModificationError) -> JSONResponse:
@@ -113,22 +125,22 @@ def create_app(service: ProducerService, token: str, *, max_request_bytes: int =
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
-        return HealthResponse(version=__version__)
+        return HealthResponse(version=version, service=service_name)
 
     # Endpoints are sync functions: FastAPI runs them in a worker thread, so
     # blocking Git subprocess calls never stall the event loop.
-    @app.get("/api/v1/status", response_model=ChangeSummary, dependencies=[auth], responses=_ERRORS)
+    @app.get("/api/v1/status", response_model=ChangeSummary, dependencies=protected, responses=_ERRORS)
     def get_status(include_untracked: bool = True) -> ChangeSummary:
         return service.status(include_untracked)
 
-    @app.post("/api/v1/changes", response_model=ChangeSet, dependencies=[auth], responses=_ERRORS)
+    @app.post("/api/v1/changes", response_model=ChangeSet, dependencies=protected, responses=_ERRORS)
     def create_changes(request: ChangeSetRequest | None = Body(default=None)) -> ChangeSet:
         change_set = service.create_change_set(request or ChangeSetRequest())
         log.info("served change set %s (%d files)", change_set.change_id, len(change_set.files))
         return change_set
 
     @app.get(
-        "/api/v1/changes/{change_id}", response_model=ChangeSet, dependencies=[auth], responses=_ERRORS
+        "/api/v1/changes/{change_id}", response_model=ChangeSet, dependencies=protected, responses=_ERRORS
     )
     def get_changes(change_id: str) -> ChangeSet:
         change_set = service.get_change_set(change_id)

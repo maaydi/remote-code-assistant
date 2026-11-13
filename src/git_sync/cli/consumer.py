@@ -83,10 +83,10 @@ def _render_skipped(skipped: list[SkippedFile]) -> None:
             typer.echo(f"!  {item.path}  ({item.reason})")
 
 
-def render_summary(summary: ChangeSummary, url: str) -> None:
+def render_summary(summary: ChangeSummary, url: str, *, label: str = "Producer") -> None:
     repo = summary.repository
     head = f" @ {repo.head[:10]}" if repo.head else ""
-    typer.echo(f"Producer {url}: repository {repo.name!r}, branch {repo.branch or '(detached)'}{head}\n")
+    typer.echo(f"{label} {url}: repository {repo.name!r}, branch {repo.branch or '(detached)'}{head}\n")
     if not summary.files:
         typer.echo("No pending changes.")
     for change in summary.files:
@@ -96,10 +96,10 @@ def render_summary(summary: ChangeSummary, url: str) -> None:
         typer.echo(f"\nTotal: {len(summary.files)} files ({human_size(summary.total_size)})")
 
 
-def render_plan(plan: SyncPlan) -> None:
+def render_plan(plan: SyncPlan, *, source: str = "producer") -> None:
     for message in plan.warnings:
         warn(message)
-    typer.echo("Changes available from producer:\n")
+    typer.echo(f"Changes available from {source}:\n")
     for ev in plan.evaluations:
         text = _line(ev.change)
         if ev.conflicts:
@@ -207,14 +207,29 @@ def pull(
 
     with _client(settings) as client:
         service = ConsumerService(_project(settings), client)
-        change_set = service.fetch(include_untracked=untracked)
+        fetch_and_apply(
+            service, strategy=strategy, dry_run=dry_run, yes=yes, include_untracked=untracked,
+        )
+
+
+def fetch_and_apply(
+    service: ConsumerService,
+    *,
+    strategy: ConflictStrategy = ConflictStrategy.ABORT,
+    dry_run: bool = False,
+    yes: bool = False,
+    include_untracked: bool = True,
+    source: str = "producer",
+) -> None:
+    """Shared preview, confirmation and application flow for both CLI interfaces."""
+    change_set = service.fetch(include_untracked=include_untracked)
     plan = service.prepare(change_set)
 
     if not plan.evaluations:
-        typer.echo("No pending changes on the producer.")
+        typer.echo(f"No pending changes on the {source}.")
         _render_skipped(change_set.skipped)
         return
-    render_plan(plan)
+    render_plan(plan, source=source)
 
     conflicts = plan.conflicts
     if dry_run:

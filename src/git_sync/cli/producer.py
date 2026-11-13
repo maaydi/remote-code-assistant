@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
 import typer
 import uvicorn
+from fastapi import FastAPI
 
 from git_sync import gitcmd
 from git_sync.cli.common import handle_errors, is_loopback, warn
-from git_sync.config.settings import load_settings
+from git_sync.config.settings import Settings, load_settings
 from git_sync.domain.exceptions import ConfigurationError
 from git_sync.producer.server import create_app
 from git_sync.producer.service import ProducerService
@@ -44,6 +46,18 @@ def producer(
             "security": {"token": token},
         },
     )
+    serve(settings, log_level)
+
+
+def serve(
+    settings: Settings,
+    log_level: str = "info",
+    *,
+    app_factory: Callable[..., FastAPI] = create_app,
+    label: str = "git-sync producer",
+    token_env: str = "GIT_SYNC_TOKEN",
+) -> None:
+    """Shared server startup, preserving transport and token safety checks."""
     ps = settings.producer
     root = gitcmd.repo_root(ps.project or Path.cwd())
     if bool(ps.tls_cert) != bool(ps.tls_key):
@@ -54,7 +68,7 @@ def producer(
         secret = generate_token()
         warn("no token configured; generated a one-time token for this session:")
         typer.secho(f"\n    {secret}\n", bold=True, err=True)
-        typer.echo("Pass it to the consumer with --token or GIT_SYNC_TOKEN.", err=True)
+        typer.echo(f"Pass it to the client with --token or {token_env}.", err=True)
     elif len(secret) < MIN_TOKEN_LENGTH:
         raise ConfigurationError(f"token must be at least {MIN_TOKEN_LENGTH} characters long")
 
@@ -71,9 +85,9 @@ def producer(
         max_total_bytes=ps.max_total_bytes,
         cache_ttl_seconds=ps.cache_ttl_seconds,
     )
-    app = create_app(service, secret, max_request_bytes=ps.max_request_bytes)
+    app = app_factory(service, secret, max_request_bytes=ps.max_request_bytes)
     scheme = "https" if ps.tls_cert else "http"
-    typer.echo(f"git-sync producer serving {root} on {scheme}://{ps.host}:{ps.port}  (Ctrl+C to stop)")
+    typer.echo(f"{label} serving {root} on {scheme}://{ps.host}:{ps.port}  (Ctrl+C to stop)")
     uvicorn.run(
         app,
         host=ps.host,

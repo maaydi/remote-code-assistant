@@ -88,7 +88,7 @@ class FileApplier:
                 else:
                     self._commit_write(staged[action.path], target)
                 result.written.append(action.path)
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             log.error("apply failed, rolling back: %s", exc)
             errors = self._rollback(journal, created_dirs)
             if errors:
@@ -97,7 +97,7 @@ class FileApplier:
                     f"Original files are preserved in {files_dir}"
                 ) from exc
             shutil.rmtree(txn_dir, ignore_errors=True)
-            if isinstance(exc, ApplyError | ChecksumMismatchError):
+            if isinstance(exc, ApplyError | ChecksumMismatchError | KeyboardInterrupt):
                 raise
             raise ApplyError(f"failed to apply change set, all changes rolled back: {exc}") from exc
 
