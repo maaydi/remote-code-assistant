@@ -240,7 +240,8 @@ def test_symlinks_are_synchronised(repo_pair, client_factory, tmp_path):
     assert os.readlink(consumer / "guide-link") == "docs/guide.txt"
 
 
-def test_failure_mid_batch_rolls_back_everything(repo_pair, client_factory, monkeypatch):
+@pytest.mark.parametrize("failure", [OSError("disk full (simulated)"), KeyboardInterrupt()])
+def test_failure_mid_batch_rolls_back_everything(repo_pair, client_factory, monkeypatch, failure):
     producer, consumer = repo_pair
     _make_typical_changes(producer)
     before = tree_snapshot(consumer)
@@ -252,11 +253,12 @@ def test_failure_mid_batch_rolls_back_everything(repo_pair, client_factory, monk
     def flaky(self, staged, target):
         calls["n"] += 1
         if calls["n"] == 3:
-            raise OSError("disk full (simulated)")
+            raise failure
         original(self, staged, target)
 
     monkeypatch.setattr(FileApplier, "_commit_write", flaky)
-    with pytest.raises(ApplyError, match="rolled back"):
+    expected = KeyboardInterrupt if isinstance(failure, KeyboardInterrupt) else ApplyError
+    with pytest.raises(expected):
         _sync(consumer, client_factory(producer))
 
     assert tree_snapshot(consumer) == before

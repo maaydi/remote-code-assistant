@@ -1,0 +1,57 @@
+import pytest
+from typer.testing import CliRunner
+
+from conftest import TOKEN
+from git_sync.config.settings import update_config_file
+from git_sync.domain.exceptions import ConfigurationError
+from remote_code_assistant.cli import app
+from remote_code_assistant.config import load_settings
+
+runner = CliRunner()
+
+
+def test_init_round_trip_and_masked_configuration(tmp_path):
+    result = runner.invoke(app, ["init", "--local", "--server-url", "http://localhost:8765", "--token", TOKEN])
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "remote-code-assistant.toml"
+    settings = load_settings(path, env={})
+    assert settings.token == TOKEN
+    assert settings.client.producer_url == "http://localhost:8765"
+    assert "[server]" in path.read_text()
+    assert "[client]" in path.read_text()
+    shown = runner.invoke(app, ["config"])
+    assert shown.exit_code == 0 and TOKEN not in shown.output
+    again = runner.invoke(app, ["init", "--local"])
+    assert again.exit_code == 2 and "already exists" in again.output
+
+
+def test_new_environment_overrides_legacy_and_cli_overrides_both(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[client]\nserver_url = "http://file"\n[security]\ntoken = "file-token"\n')
+    env = {
+        "GIT_SYNC_TOKEN": "legacy-token",
+        "GIT_SYNC_PRODUCER_URL": "http://legacy",
+        "RCA_SECURITY_TOKEN": TOKEN,
+        "RCA_CLIENT_SERVER_URL": "http://new",
+    }
+    settings = load_settings(path, env=env)
+    assert settings.token == TOKEN and settings.client.producer_url == "http://new"
+    settings = load_settings(path, {"client": {"server_url": "http://cli"}}, env)
+    assert settings.client.producer_url == "http://cli"
+
+
+def test_legacy_configuration_is_discovered_without_rewriting(tmp_path):
+    path = tmp_path / "git-sync.toml"
+    update_config_file(path, {"consumer": {"producer_url": "http://legacy"}, "security": {"token": TOKEN}})
+    before = path.read_bytes()
+    settings = load_settings(env={})
+    assert settings.client.producer_url == "http://legacy" and settings.token == TOKEN
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("content", ['[unknown]\nx = 1', 'client = "invalid"', '[client]\ntimeout = -1'])
+def test_invalid_configuration_reports_configuration_error(tmp_path, content):
+    path = tmp_path / "config.toml"
+    path.write_text(content)
+    with pytest.raises(ConfigurationError):
+        load_settings(path, env={})
