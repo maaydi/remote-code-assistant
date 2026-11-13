@@ -1,6 +1,6 @@
 # Remote Code Assistant
 
-![version](https://img.shields.io/badge/version-1.0.0-blue)
+![version](https://img.shields.io/badge/version-2.0.0-blue)
 ![python](https://img.shields.io/badge/python-%E2%89%A53.11-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
@@ -18,8 +18,132 @@ authentication, and validation of everything received.
 
 | Feature | Status | Since |
 |---|---|---|
+| **Interactive Git client** (`remote-code-assistant` / `rca`), server interface, and extensible slash commands | Available | 2.0 |
 | **Git File Synchronizer** (`git-sync`): pull uncommitted working-tree changes from a remote machine into your local clone | ✅ Available | 1.0 |
 | More remote-development features | 🗺️ Planned | next versions, see [Roadmap](#roadmap) |
+
+---
+
+## RCA interface (v2)
+
+Install on both machines with `pip install .` (or `pip install -e ".[dev]"`).
+`remote-code-assistant` and `rca` are equivalent; `python -m remote_code_assistant`
+also works. This release migrates **Git synchronization only**: no Copilot,
+agent execution, or job commands are implemented.
+
+Each server exposes **one repository**, identified by its Git root directory name.
+Start the remote server:
+
+```bash
+rca --version
+rca init --project /opt/projects/my-app
+# Use the generated token on both machines.
+export RCA_TOKEN='<shared-token>'
+rca server --host 0.0.0.0 --port 8765
+```
+
+On the local machine (PowerShell example):
+
+```powershell
+rca init --server-url http://192.168.1.100:8765 --project C:\dev\my-app --token '<shared-token>'
+$env:RCA_TOKEN = '<shared-token>'
+rca
+```
+
+Use HTTP only on a trusted network or through an SSH tunnel; `rca server` also
+supports `--tls-cert` / `--tls-key`, and clients support `--ca-cert`.
+
+```text
+> /help
+> /projects
+> /cd my-app
+my-app > /status
+my-app > /fetch --dry-run
+my-app > /fetch
+Apply these changes? [y/N]: y
+my-app > /exit
+```
+
+Commands:
+
+| Command | Behavior |
+|---|---|
+| `/help [command]` | Usage, descriptions, and examples from the registered command classes |
+| `/projects` | Discover the server's project name; never exposes a remote filesystem path |
+| `/cd <project>` | Select that project, validate the configured local Git repository, and save the name in session metadata |
+| `/status [--no-untracked]` | Inspect remote working-tree changes |
+| `/fetch [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | Preview and apply the existing checksum-verified, conflict-aware, transactional synchronization |
+| `/exit` | Close the client |
+
+Quote project names containing spaces: `/cd "my app"`. `/cd` is not a filesystem
+shell command and cannot select arbitrary remote paths. With one project per server,
+`client.project` is the corresponding local repository; it defaults to the current
+directory. A missing or invalid local repository is reported before selection.
+The selection lives for the client session and travels as a `project` query parameter
+on status/snapshot requests. The server validates it against its exposed repository;
+there is no shared mutable "active project" across clients. Ctrl+C cancels the current
+command and returns to the prompt; EOF or `/exit` closes it.
+
+For automation, put connection options **before** the subcommand:
+
+```bash
+rca --server http://localhost:8765 --project ./my-app projects
+rca --server http://localhost:8765 --project ./my-app status my-app
+rca --server http://localhost:8765 --project ./my-app fetch my-app --dry-run
+rca --server http://localhost:8765 --project ./my-app fetch my-app --yes
+```
+
+### RCA configuration
+
+`rca init` creates the user configuration:
+`%APPDATA%\remote-code-assistant\config.toml` on Windows, or
+`$XDG_CONFIG_HOME/remote-code-assistant/config.toml` (default
+`~/.config/remote-code-assistant/config.toml`) elsewhere.
+`rca init --local` writes `remote-code-assistant.toml` in the current directory;
+`--path` chooses another location and `--force` permits replacement.
+`rca config` displays effective configuration with the token masked.
+
+```toml
+[server]
+project = "/opt/projects/my-app"
+host = "127.0.0.1"
+port = 8765
+
+[client]
+server_url = "http://192.168.1.100:8765"
+project = "C:\\dev\\my-app"
+timeout = 120.0
+verify_tls = true
+
+[security]
+# Prefer RCA_TOKEN rather than storing or sharing this file.
+```
+
+Precedence: command options > `RCA_*` environment > legacy `GIT_SYNC_*`
+environment > configuration > defaults. Use `RCA_TOKEN`, `RCA_SERVER_URL`,
+`RCA_SERVER_HOST`, `RCA_SERVER_PORT`, `RCA_SERVER_PROJECT`,
+`RCA_CLIENT_PROJECT`, or section/key names such as `RCA_CLIENT_TIMEOUT`.
+Discovery checks `--config`, `RCA_CONFIG`, the local RCA file, then the user RCA file.
+If none is found, the existing Git sync configuration discovery is used.
+Legacy `[producer]` / `[consumer]` sections and environment variables remain
+readable by RCA without rewriting them. Do not mix old and new names for one section.
+
+### Command extension structure
+
+- `src/remote_code_assistant/server/`: server command and HTTP project interface.
+- `src/remote_code_assistant/client/`: session metadata, HTTP client, and REPL.
+- `src/remote_code_assistant/client/commands/`: one strategy class per slash command.
+- `src/git_sync/`: retained synchronization engine and backward-compatible CLI.
+
+To extend the client, subclass `Command` and implement `command()`,
+`documentation()`, and `execute(context, arguments)`. Register an instance in
+`default_registry()`. Dispatch and `/help` then use that registration automatically;
+no separate help text or dispatcher branch is needed.
+
+The existing `git-sync` executable, module, configuration, and HTTP sync endpoints
+remain supported. Existing clients can synchronize from an RCA server. The new RCA
+client requires an RCA server for project discovery; a v1 server does not implement it.
+The remainder of this document is the legacy Git sync reference.
 
 ---
 
@@ -76,16 +200,16 @@ python -m venv .venv
 # Linux/macOS:  source .venv/bin/activate
 # Windows:      .venv\Scripts\activate
 pip install .            # or: pip install -e ".[dev]" for development
-git-sync --version
+rca --version
 ```
 
 If the test machine has no Internet access, build a wheel on a connected machine and
 copy it over together with its dependencies:
 
 ```bash
-pip wheel . -w dist/          # produces git_sync + fastapi, uvicorn, typer, httpx, pydantic wheels
+pip wheel . -w dist/          # produces remote_code_assistant and dependency wheels
 # copy dist/ to the test machine, then:
-pip install --no-index --find-links dist/ git-sync
+pip install --no-index --find-links dist/ remote-code-assistant
 ```
 
 `python -m git_sync ...` works as well as the `git-sync` command.
