@@ -7,16 +7,14 @@ from shlex import quote
 from typing import Annotated
 
 import typer
-from pydantic import ValidationError
-
+from git_sync import gitcmd
 from git_sync.cli.common import handle_errors, mask_secret
 from git_sync.config.settings import render_toml
 from git_sync.domain.exceptions import ConfigurationError
 from git_sync.security.authentication import generate_token
 from remote_code_assistant import __version__
-from remote_code_assistant.client.commands.change_directory import ChangeDirectory
 from remote_code_assistant.client.shell import open_context, run_shell
-from remote_code_assistant.config import LOCAL_CONFIG_NAME, Settings, load_settings, user_config_path, write_settings
+from remote_code_assistant.config import LOCAL_CONFIG_NAME, load_settings, user_config_path, write_settings
 from remote_code_assistant.server.cli import server
 
 app = typer.Typer(
@@ -65,13 +63,14 @@ def main(
 @app.command("init")
 @handle_errors
 def init(
+    ctx: typer.Context,
     path: Annotated[Path | None, typer.Option("--path")] = None,
     local: Annotated[bool, typer.Option("--local", help="Write configuration in the current directory.")] = False,
     server_url: Annotated[str | None, typer.Option("--server-url")] = None,
     project: Annotated[Path | None, typer.Option("--project", "-p", help="Project path on this machine.")] = None,
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8765,
-    token: Annotated[str | None, typer.Option(help="Token to store; otherwise generate one.")] = None,
+    token: Annotated[str | None, typer.Option(help="Shared server token; generated only for server setup.")] = None,
     force: Annotated[bool, typer.Option("--force")] = False,
 ) -> None:
     """Create configuration. Use the same token on the server and client."""
@@ -80,16 +79,32 @@ def init(
     target = path or (Path.cwd() / LOCAL_CONFIG_NAME if local else user_config_path())
     if target.exists() and not force:
         raise ConfigurationError(f"{target} already exists (use --force to overwrite)")
-    secret = token or generate_token()
+    settings = load_settings(ctx.obj["config"], ctx.obj["overrides"])
     root = project.expanduser().resolve() if project else None
-    try:
-        settings = Settings.model_validate({
-            "server": {"host": host, "port": port, "project": root},
-            "client": {"server_url": server_url, "project": root},
+    client_url = server_url or settings.client.producer_url
+    secret = token or settings.token
+    if client_url:
+        if not secret:
+            raise ConfigurationError("server token is not configured; use --token or RCA_TOKEN")
+        settings = load_settings(ctx.obj["config"], {
+            **ctx.obj["overrides"],
+            "client": {
+                **ctx.obj["overrides"]["client"],
+                "server_url": client_url,
+                "project": gitcmd.repo_root(root or settings.client.project or Path.cwd()),
+            },
             "security": {"token": secret},
         })
-    except ValidationError as exc:
-        raise ConfigurationError(f"invalid configuration: {exc}") from exc
+        with open_context(settings) as context:
+            typer.echo(f"Remote project: {context.require_project()}")
+            typer.echo(f"Local project: {context.local_project}")
+    else:
+        secret = secret or generate_token()
+        settings = load_settings(ctx.obj["config"], {
+            **ctx.obj["overrides"],
+            "server": {"host": host, "port": port, "project": root},
+            "security": {"token": secret},
+        })
     write_settings(target, settings)
     typer.secho(f"Wrote {target}", fg=typer.colors.GREEN)
     typer.echo("Use the same token on both machines (POSIX shell):")
@@ -108,10 +123,11 @@ def projects(ctx: typer.Context) -> None:
         context.registry.dispatch("/projects", context)
 
 
-def _selected_command(ctx: typer.Context, remote_project: str, line: str) -> None:
+def _selected_command(ctx: typer.Context, remote_project: str | None, line: str) -> None:
     settings = load_settings(ctx.obj["config"], ctx.obj["overrides"])
     with open_context(settings) as context:
-        ChangeDirectory().execute(context, [remote_project])
+        if remote_project is not None and remote_project != context.require_project():
+            raise ConfigurationError(f"unknown remote project {remote_project!r}; use rca projects")
         context.registry.dispatch(line, context)
 
 
@@ -119,7 +135,7 @@ def _selected_command(ctx: typer.Context, remote_project: str, line: str) -> Non
 @handle_errors
 def status(
     ctx: typer.Context,
-    remote_project: Annotated[str, typer.Argument(help="Project name from rca projects.")],
+    remote_project: Annotated[str | None, typer.Argument(help="Optional name; defaults to the server's project.")] = None,
     untracked: Annotated[bool, typer.Option("--untracked/--no-untracked")] = True,
 ) -> None:
     """Show remote changes without modifying local files."""
@@ -130,7 +146,7 @@ def status(
 @handle_errors
 def fetch(
     ctx: typer.Context,
-    remote_project: Annotated[str, typer.Argument(help="Project name from rca projects.")],
+    remote_project: Annotated[str | None, typer.Argument(help="Optional name; defaults to the server's project.")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
     force: Annotated[bool, typer.Option("--force")] = False,

@@ -38,4 +38,7 @@ class CommandRegistry:
         command = self._commands.get(parts[0])
         if command is None:
             raise ConfigurationError(f"unknown command {parts[0]!r}; type /help")
-        command.execute(context, parts[1:])
+        if command.is_enabled():
+            command.execute(context, parts[1:])
+        else:
+            command.on_disable(context, parts[1:])

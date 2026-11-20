@@ -23,7 +23,6 @@ dev = ["pytest>=8"]
 [project.scripts]
 remote-code-assistant = "remote_code_assistant.cli:run"
 rca = "remote_code_assistant.cli:run"
-git-sync = "git_sync.cli.main:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]

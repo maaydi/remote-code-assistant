@@ -26,5 +26,5 @@ class CommandContext:
 
     def require_project(self) -> str:
         if self.project is None:
-            raise ConfigurationError("no project selected; use /projects and /cd <project>")
+            raise ConfigurationError("no project discovered; reconnect to the server")
         return self.project

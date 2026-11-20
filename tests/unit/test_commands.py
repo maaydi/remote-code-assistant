@@ -2,12 +2,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import TOKEN, make_service
-from git_sync.domain.exceptions import ConfigurationError, NotAGitRepositoryError
+from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.connection import ServerClient
 from remote_code_assistant.client.context import CommandContext
-from remote_code_assistant.models import ClientMetadata
+from remote_code_assistant.client.shell import open_context
+from remote_code_assistant.config import Settings
+from remote_code_assistant.models import ClientMetadata, ProjectsResponse
 from remote_code_assistant.server.api import create_app
 
 
@@ -39,40 +41,70 @@ def test_help_reads_registered_strategy_documentation(context, capsys):
     assert "/fetch --dry-run" in output and "/example" not in output
 
 
-def test_cd_selects_only_known_project_and_keeps_selection_on_error(context, repo):
-    context.registry.dispatch(f'/cd "{repo.name}"', context)
+@pytest.mark.parametrize("line", ["/cd", "/cd ../other", '/cd "my app"'])
+def test_cd_is_disabled_and_does_not_change_session(context, repo, capsys, monkeypatch, line):
+    context.connection.metadata.project = repo.name
+
+    def unexpected_discovery():
+        pytest.fail("disabled /cd must not contact the server")
+
+    monkeypatch.setattr(context.connection, "projects", unexpected_discovery)
+    context.registry.dispatch(line, context)
     assert context.project == repo.name
-    with pytest.raises(ConfigurationError, match="unknown remote project"):
-        context.registry.dispatch("/cd ../other", context)
-    assert context.project == repo.name
+    assert context.local_project == repo
+    assert "/cd is disabled" in capsys.readouterr().out
 
 
-def test_cd_supports_project_names_with_spaces(repo):
-    renamed = repo.rename(repo.parent / "my app")
-    with ServerClient(
-        "http://testserver", TOKEN, metadata=ClientMetadata(),
-        http_client=TestClient(create_app(make_service(renamed), TOKEN)),
-    ) as connection:
-        context = CommandContext(connection, renamed, default_registry())
-        context.registry.dispatch('/cd "my app"', context)
-        assert context.project == "my app"
+def test_registry_calls_disable_hook_instead_of_execute(context):
+    calls = []
+
+    class Disabled(Command):
+        def command(self):
+            return "/disabled"
+
+        def documentation(self):
+            return "/disabled"
+
+        def is_enabled(self):
+            return False
+
+        def on_disable(self, context, arguments):
+            calls.append(arguments)
+
+        def execute(self, context, arguments):
+            pytest.fail("disabled command must not execute")
+
+    context.registry.register(Disabled())
+    context.registry.dispatch("/disabled argument", context)
+    assert calls == [["argument"]]
 
 
-def test_cd_invalid_local_repository_does_not_update_metadata(context, tmp_path):
-    context.local_project = tmp_path
-    with pytest.raises(NotAGitRepositoryError):
-        context.registry.dispatch("/cd my-app", context)
+@pytest.mark.parametrize("projects", [[], ["first", "second"]])
+def test_connection_rejects_servers_without_exactly_one_project(context, monkeypatch, projects):
+    monkeypatch.setattr("remote_code_assistant.client.shell.ServerClient", lambda *args, **kwargs: context.connection)
+    monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=projects))
+    settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
+    with pytest.raises(ConfigurationError, match="exactly one project"):
+        with open_context(settings):
+            pytest.fail("invalid project discovery must not open a session")
     assert context.project is None
+
+
+def test_connection_automatically_selects_project_name_with_spaces(context, monkeypatch):
+    monkeypatch.setattr("remote_code_assistant.client.shell.ServerClient", lambda *args, **kwargs: context.connection)
+    monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=["my app"]))
+    settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
+    with open_context(settings) as opened:
+        assert opened.project == "my app"
 
 
 @pytest.mark.parametrize("line, message", [
     ("/copilot", "unknown command"),
     ('/cd "unterminated', "invalid command arguments"),
-    ("/cd", "usage"),
     ("/fetch --force --skip-conflicts", "mutually exclusive"),
     ("/fetch --bogus", "unknown /fetch option"),
-    ("/fetch", "no project selected"),
-    ("/status", "no project selected"),
+    ("/fetch", "no project discovered"),
+    ("/status", "no project discovered"),
 ])
 def test_invalid_commands_fail_explicitly(context, line, message):
     with pytest.raises(ConfigurationError, match=message):

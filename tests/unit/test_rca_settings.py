@@ -11,12 +11,12 @@ runner = CliRunner()
 
 
 def test_init_round_trip_and_masked_configuration(tmp_path):
-    result = runner.invoke(app, ["init", "--local", "--server-url", "http://localhost:8765", "--token", TOKEN])
+    result = runner.invoke(app, ["init", "--local", "--token", TOKEN])
     assert result.exit_code == 0, result.output
     path = tmp_path / "remote-code-assistant.toml"
     settings = load_settings(path, env={})
     assert settings.token == TOKEN
-    assert settings.client.producer_url == "http://localhost:8765"
+    assert settings.client.producer_url is None
     assert "[server]" in path.read_text()
     assert "[client]" in path.read_text()
     shown = runner.invoke(app, ["config"])

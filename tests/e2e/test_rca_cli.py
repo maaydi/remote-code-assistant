@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from conftest import TOKEN, git, make_service, tree_snapshot, write
 from remote_code_assistant.cli import app
+from remote_code_assistant.config import load_settings
 from remote_code_assistant.server.api import create_app
 
 runner = CliRunner()
@@ -53,7 +54,7 @@ def test_shell_preview_decline_and_recover_from_unknown_command(live_rca):
     _changes(remote)
     before = tree_snapshot(local)
     result = runner.invoke(app, _options(local, url), input=(
-        "/help\n/projects\n/cd my-app\n/status\n/fetch --dry-run\n"
+        "/help\n/projects\n/status\n/fetch --dry-run\n"
         "/fetch\nn\n/copilot\n/help fetch\n/exit\n"
     ))
     assert result.exit_code == 0, result.output
@@ -72,7 +73,7 @@ def test_shell_blocks_conflicts_then_force_applies_git_changes(live_rca):
     index = (local / ".git" / "index").read_bytes()
     head = git(local, "rev-parse", "HEAD")
     result = runner.invoke(app, _options(local, url), input=(
-        "/cd my-app\n/fetch --yes\n/fetch --force\ny\n/exit\n"
+        "/fetch --yes\n/fetch --force\ny\n/exit\n"
     ))
     assert result.exit_code == 0, result.output
     assert "Nothing was applied" in result.output
@@ -87,12 +88,75 @@ def test_scriptable_fetch_uses_same_dry_run_and_apply_flow(live_rca):
     _changes(remote)
     before = tree_snapshot(local)
     options = _options(local, url)
-    dry = runner.invoke(app, [*options, "fetch", "my-app", "--dry-run"])
+    dry = runner.invoke(app, [*options, "fetch", "--dry-run"])
     assert dry.exit_code == 0, dry.output
     assert tree_snapshot(local) == before
-    applied = runner.invoke(app, [*options, "fetch", "my-app", "--yes"])
+    applied = runner.invoke(app, [*options, "fetch", "--yes"])
     assert applied.exit_code == 0, applied.output
     assert tree_snapshot(local) == tree_snapshot(remote)
+
+
+@pytest.mark.parametrize("use_environment", [False, True])
+def test_client_init_discovers_project_and_fetches_from_current_clone(live_rca, monkeypatch, use_environment):
+    remote, local, url = live_rca
+    _changes(remote)
+    monkeypatch.chdir(local / "src" if use_environment else local)
+    if use_environment:
+        monkeypatch.setenv("RCA_SERVER_URL", url)
+        monkeypatch.setenv("RCA_TOKEN", TOKEN)
+        options = []
+    else:
+        options = ["--server-url", url, "--token", TOKEN]
+    initialized = runner.invoke(app, ["init", *options])
+    assert initialized.exit_code == 0, initialized.output
+    assert "Remote project: my-app" in initialized.output
+    settings = load_settings()
+    assert settings.client.project == local
+    assert settings.server.project is None
+    assert settings.token == TOKEN
+    result = runner.invoke(app, input="/status\n/projects\n/cd other\n/fetch --yes\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "my-app >" in result.output
+    assert "/cd is disabled" in result.output
+    assert "  my-app" in result.output
+    assert tree_snapshot(local) == tree_snapshot(remote)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_init_authentication_failure_does_not_write_configuration(live_rca, monkeypatch, tmp_path, existing):
+    _, local, url = live_rca
+    monkeypatch.chdir(local)
+    target = tmp_path / "failed.toml"
+    if existing:
+        target.write_text("# existing configuration\n")
+    before = target.read_bytes() if existing else None
+    result = runner.invoke(app, [
+        "init", "--path", str(target), "--server-url", url, "--token", "wrong-token", "--force",
+    ])
+    assert result.exit_code != 0
+    assert "server rejected the token" in result.output
+    if existing:
+        assert target.read_bytes() == before
+    else:
+        assert not target.exists()
+
+
+def test_client_init_requires_local_git_clone(live_rca, tmp_path):
+    _, _, url = live_rca
+    target = tmp_path / "failed.toml"
+    result = runner.invoke(app, [
+        "init", "--path", str(target), "--server-url", url, "--token", TOKEN,
+    ])
+    assert result.exit_code != 0
+    assert "not inside a Git working tree" in result.output
+    assert not target.exists()
+
+
+def test_scriptable_commands_reject_explicit_wrong_project(live_rca):
+    _, local, url = live_rca
+    result = runner.invoke(app, [*_options(local, url), "status", "other"])
+    assert result.exit_code == 2
+    assert "unknown remote project" in result.output
 
 
 def test_shell_ctrl_c_does_not_end_session_and_eof_exits(live_rca, monkeypatch):
@@ -111,6 +175,7 @@ def test_shell_ctrl_c_does_not_end_session_and_eof_exits(live_rca, monkeypatch):
     result = runner.invoke(app, _options(local, url))
     assert result.exit_code == 0, result.output
     assert len(prompts) == 3
+    assert prompts == ["my-app > "] * 3
     assert "Interrupted." in result.output and "Available commands:" in result.output
 
 

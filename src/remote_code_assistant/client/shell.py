@@ -32,6 +32,10 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
         client.producer_url, settings.token, timeout=client.timeout, verify=verify,
         metadata=ClientMetadata(),
     ) as connection:
+        projects = connection.projects().projects
+        if len(projects) != 1:
+            raise ConfigurationError("the server must expose exactly one project")
+        connection.metadata.project = projects[0]
         yield CommandContext(
             connection=connection,
             local_project=(client.project or Path.cwd()).expanduser(),
@@ -42,10 +46,10 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
 def run_shell(settings: Settings) -> None:
     with open_context(settings) as context:
         context.connection.health()
-        projects = context.connection.projects().projects
         typer.secho(f"Remote Code Assistant {__version__}", bold=True)
         typer.echo(f"Connected to: {context.connection.base_url}")
-        typer.echo(f"Available projects: {len(projects)}")
+        typer.echo(f"Remote project: {context.project}")
+        typer.echo(f"Local project: {context.local_project}")
         typer.echo("Type /help to see available commands.\n")
         while context.running:
             try:
