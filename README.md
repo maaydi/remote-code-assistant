@@ -5,10 +5,12 @@
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
-**Remote Code Assistant (RCA)** is a remote-development client. Version 3.0.0
-currently transfers uncommitted Git working-tree changes from a remote machine
-to your local clone. The remote side is read-only; neither side stages, commits,
-or executes received code.
+**Remote Code Assistant (RCA)** transfers uncommitted Git working-tree changes
+from a remote machine to your local clone. Optionally, it can run Copilot CLI
+in a Docker workspace or directly in the server repository, and `/commit` saves
+fetched remote changes as a commit in the server repository (never pushed).
+Synchronization and job orchestration do not stage or commit changes themselves;
+a host-mode agent can modify Git metadata using the server account's permissions.
 
 The standalone `git-sync` command has been removed. Use `rca` (or
 `remote-code-assistant`) for all user operations; synchronization is available
@@ -95,18 +97,15 @@ supports `--tls-cert` / `--tls-key`; clients support `--ca-cert`.
 | `/cd [project]` | Disabled: prints a notice without changing the project or local destination |
 | `/status [--no-untracked]` | Inspect remote working-tree changes |
 | `/fetch [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | Preview and apply checksum-verified, conflict-aware, transactional synchronization |
+| `/commit -m "message" [--author "Name <email>"] [--yes \| -y]` | Commit already fetched remote changes in the server's local repository; never pushes |
+| `/copilot --prompt "task" [--timeout seconds] [--model name] [--dry-run] [--idempotency-key key]` | Run or preview a remote Copilot job |
+| `/jobs` | List jobs in the current server process |
+| `/job <id>` | Reconnect to a job and replay its output |
+| `/cancel <id>` | Request cancellation |
 | `/exit` | Close the client |
 
-Ctrl+C cancels the current command and returns to the prompt; EOF or `/exit`
-closes the session.
-
-### Planned commands
-
-These are not available in version 3.0.0:
-
-| Command | Status |
-|---|---|
-| `/copilot` | Planned; not yet implemented |
+Ctrl+C stops displaying a job and returns to the prompt; it does not cancel the
+remote job. Use `/cancel <id>` to cancel it. EOF or `/exit` closes the session.
 
 For automation, put connection options **before** the subcommand. The remote
 project name is discovered automatically; an optional explicit name must match it:
@@ -116,7 +115,38 @@ rca --server http://localhost:8765 projects
 rca --server http://localhost:8765 status
 rca --server http://localhost:8765 fetch --dry-run
 rca --server http://localhost:8765 fetch --yes
+rca --server http://localhost:8765 copilot --prompt "Implement the next task" --dry-run
+rca --server http://localhost:8765 commit -m "Implement the next task" --yes
 ```
+
+### Saving remote work with `/commit`
+
+The typical loop requires no SSH session on the server:
+
+```text
+my-app > /copilot --prompt "Implement the login page"
+my-app > /fetch                  # review and copy the remote changes locally
+my-app > /commit -m "Add login page"
+```
+
+`/commit` creates a commit in the server repository on its current branch and
+never pushes. To guarantee you commit exactly what you reviewed:
+
+- The client takes a fresh remote snapshot and refuses to continue unless every
+  remote change is already present in the local project (run `/fetch` first).
+- The server re-checks that its HEAD and changed files still match that snapshot,
+  and rejects the commit if anything changed in between.
+- Commits are rejected while a Copilot job is running, and no job can start while
+  a commit is in progress.
+- Only the verified paths are committed (`git commit --only`); files the
+  synchronization could not transfer (listed as skipped) are not committed.
+
+The server's Git identity is used by default. If none is configured, pass
+`--author "Name <email>"` (used as both author and committer). Repository hooks
+run normally; if a hook or Git rejects the commit, the verified paths remain
+staged on the server and nothing is committed. The local clone is not committed:
+its HEAD stays where it was and the fetched files remain local modifications.
+Undo a remote commit with Git on the server (for example `git reset --soft HEAD~1`).
 
 Use `RCA_TOKEN` for authentication. The local destination defaults to the current
 directory when no `client.project` is configured. A root-level `--project` option
@@ -147,6 +177,15 @@ verify_tls = true
 
 [security]
 # Prefer RCA_TOKEN rather than storing or sharing this file.
+
+[copilot]
+enabled = false
+runtime = "docker"
+executable = "copilot"
+image = "rca-copilot:latest"
+timeout = 1800
+max_timeout = 3600
+allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
 ```
 
 The server and client configurations normally live on different machines.
@@ -165,6 +204,145 @@ file. If none is found, legacy configuration discovery is used. Legacy
 `[producer]` / `[consumer]` sections and environment variables remain readable
 without rewriting them. Do not mix old and new names for one section.
 
+## Remote Copilot
+
+Execution is **disabled by default**. The server administrator chooses
+`copilot.runtime = "docker"` (the default) or `"host"`; clients cannot select
+the runtime in an execution request.
+
+### Host runtime: browser and enterprise authentication
+
+Host mode runs the installed CLI **directly in the server repository**, using
+the server account's existing Copilot profile and OS credential store. Docker
+and a personal access token are not required.
+
+First log in interactively on the server, as the **same OS account** that will
+run RCA, and complete the browser authentication:
+
+```powershell
+copilot login
+$env:RCA_COPILOT_ENABLED = 'true'
+$env:RCA_COPILOT_RUNTIME = 'host'
+rca server --project C:\dev\my-app
+```
+
+On Linux, use `export RCA_COPILOT_ENABLED=true` and
+`export RCA_COPILOT_RUNTIME=host` after logging in. Alternatively configure:
+
+```toml
+[copilot]
+enabled = true
+runtime = "host"
+executable = "copilot"
+```
+
+`rca server --copilot-runtime host` overrides the configured runtime.
+`--copilot-executable` or `RCA_COPILOT_EXECUTABLE` can select a native executable
+by name or full path. Windows `.cmd`, `.bat`, and `.ps1` wrappers are rejected
+to avoid shell interpretation of prompts; use the official native
+`copilot.exe` or the native VS Code CLI shim.
+
+RCA preserves `HOME`, `USERPROFILE`, `COPILOT_HOME`, and the account's
+credential-store access. A Windows service or another OS account does not
+automatically share an interactive user's login. Tokens in
+`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` take precedence over cached
+browser credentials; unset these in the server shell if browser login is
+intended. Login and renewal are manual server-side operations, not HTTP
+endpoints. An expired login or enterprise policy restriction is reported by
+the CLI as a failed job.
+
+**Host mode is not isolated.** Copilot and its tools have the server account's
+filesystem, credentials, Git, and network permissions. Use a dedicated
+non-administrator account, trusted clients, and a restricted tool allowlist.
+RCA removes `RCA_*` and `GIT_SYNC_*` environment variables from the child
+process, but this does not protect credentials stored in files or the account
+profile. Browser/credential-store secrets cannot be redacted reliably.
+
+Edits happen immediately in the repository, including ignored files; there is
+no staging copy, conflict guard, transactional apply, or rollback. Git history
+and linked worktrees are available. Partial edits remain after failure,
+timeout, or cancellation. Job snapshots and explicit `/fetch` still work.
+Workspace size limits and Docker resource limits do not apply in host mode.
+Cancellation kills the process group on POSIX, or the process tree using
+`taskkill /PID /T /F` on Windows while the parent is alive. Background or
+detached processes, especially after the parent exits, can escape this cleanup;
+host mode is not process containment.
+
+### Docker runtime (default)
+
+On the remote machine, install Docker with
+a local Linux-container daemon and build the supplied image:
+
+```bash
+docker build -t rca-copilot:latest docker/copilot
+```
+
+The image installs Copilot CLI 1.0.114 using the official npm package. An
+administrator can provide another trusted image via `copilot.image`; it must
+contain `copilot` on `PATH`. RCA checks its `--version` and `--help` inside
+Docker before every job and reports missing required flags. Docker Desktop on
+Windows must use Linux containers. On Linux, run the server as a non-root user
+who can access the local Docker daemon. Remote Docker daemons are rejected.
+
+Enable the feature on the server and supply a fine-grained GitHub token with
+the **Copilot Requests** permission through the server environment, not the
+client or configuration file:
+
+```powershell
+$env:RCA_COPILOT_ENABLED = 'true'
+$env:COPILOT_GITHUB_TOKEN = '<copilot-token>'
+rca server --project C:\dev\my-app
+```
+
+For Linux use `export RCA_COPILOT_ENABLED=true` and
+`export COPILOT_GITHUB_TOKEN='<copilot-token>'`. Keep server configuration and
+TLS files outside the project. See `install-copilot.md` for prerequisites and
+authentication. A GitHub Copilot subscription is required.
+
+From the client, try `/copilot --prompt "Inspect the project" --dry-run` first.
+The dry run verifies CLI capabilities but does not execute the prompt or need a
+Copilot token. Remove `--dry-run` to run a task. Output is displayed as it
+arrives; `/job <id>` reconnects and replays output. The printed request key can
+be supplied as `--idempotency-key` when retrying an uncertain submission.
+Jobs, keys, and logs are in memory until the server restarts; the default limit
+is 1,000 jobs per server run. Snapshots use the existing bounded TTL cache.
+The execution timeout starts when the process is launched; capability
+inspection and workspace preparation can take additional time.
+
+The server runs one job per project at a time. In Docker mode it copies the project into a
+temporary workspace, excluding `.git`, and runs Copilot there with a read-only
+container root, a non-root user, dropped capabilities, and no privilege
+escalation. Git metadata is unavailable in the workspace; commands requiring
+Git history or index access will not work there. Repositories whose Git
+metadata is outside the project directory (such as linked worktrees) are not
+supported for execution, and hard-linked project files are rejected. After the process ends,
+Git-ignored changes are discarded and other changes are checked against the
+original project state and applied transactionally. A concurrent change to an
+affected file detected before application causes the whole application to fail.
+Avoid concurrent writers while results are being applied. Partial edits from a
+cancelled or failed job may still be applied and are visible via `/fetch`.
+No changes are fetched to the local machine automatically.
+
+The administrator can set `copilot.allowed_tools` to a comma-separated list of
+Copilot permission rules and configure `timeout`, `max_timeout`,
+`max_output_bytes`, `max_file_bytes`, `max_workspace_bytes`, and `max_jobs` in
+`[copilot]` (or use corresponding `RCA_COPILOT_*` variables). Workspace limits
+apply only to Docker and are checked when preparing and collecting the
+workspace, not a live disk quota.
+Output beyond the limit is truncated. CLI permission rules are not a security
+boundary: an allowed shell command may launch other commands.
+
+**Security:** the temporary workspace includes ignored project files, which the
+agent can read. Do not place server credentials or sensitive files in the
+project. Copilot and permitted tools may send project content over the network.
+Only the Copilot token is passed to the container; literal occurrences of that
+token are redacted from captured output, but encoded or transformed secrets
+cannot be reliably redacted. The Docker network allows outbound and local
+network access; protect host services, never expose the Docker API over TCP, and
+use an external network firewall where needed. Docker alone is not a hardened
+multi-tenant sandbox. A forced server termination can leave a container running;
+stop the corresponding `rca-<job-id>` container manually.
+
 ## How synchronization works
 
 1. The server inspects Git status and builds a consistent snapshot of modified,
@@ -176,8 +354,9 @@ without rewriting them. Do not mix old and new names for one section.
 5. Application is transactional. `--force` backs up replaced files;
    `--skip-conflicts` applies only non-conflicting changes.
 
-There is no continuous/background synchronization. Git index and HEAD are not
-modified. Backups remain under the internal `.git/git-sync/backups` directory.
+There is no continuous/background synchronization. `/fetch` never modifies the
+local Git index or HEAD; only `/commit` writes to the server repository's index
+and history. Backups remain under the internal `.git/git-sync/backups` directory.
 Different local and remote HEAD commits produce a warning; conflicts are still
 evaluated per file.
 
@@ -188,15 +367,21 @@ evaluated per file.
 - `GET /api/v1/status`: authenticated working-tree status.
 - `POST /api/v1/changes`: authenticated snapshot creation.
 - `GET /api/v1/changes/{change_id}`: authenticated cached snapshot retrieval.
+- `POST /api/v1/agents/copilot/execute`: create an idempotent agent job.
+- `GET /api/v1/jobs`, `GET /api/v1/jobs/{job_id}`: list or inspect jobs.
+- `GET /api/v1/jobs/{job_id}/logs?offset=N`: replay or poll output.
+- `POST /api/v1/jobs/{job_id}/cancel`: request cancellation.
+- `POST /api/v1/commit`: commit a verified set of changed files on the server
+  (409 if the working tree changed since the snapshot or a job is running).
 
 Status and snapshot requests carry the discovered name as a `project` query
 parameter. The server rejects other names; there is no shared mutable selection
 between clients. Existing synchronization HTTP endpoints remain compatible.
 
 All data endpoints require the shared bearer token. The server limits request,
-individual file, and total snapshot sizes. Only files reported by Git inside its
-repository are read. Received paths cannot write into `.git` or traverse symlinked
-directories; received code is never executed.
+individual file, and total snapshot sizes. Synchronization reads only files
+reported by Git inside its repository. Received paths cannot write into `.git`
+or traverse symlinked directories; synchronization never executes received code.
 
 Plain HTTP exposes code and tokens to anyone on the network path. Prefer HTTPS
 or an SSH tunnel, stop the server when not needed, and rotate exposed tokens on
@@ -252,8 +437,8 @@ python -m pytest
 - `tests/`: unit, integration, and real-server CLI tests using temporary repositories.
 
 Symlink tests skip automatically when the OS does not permit symlink creation.
-Additional remote-development features are planned with the same on-demand,
-read-only-server security model. Contributions and feature requests are welcome.
+Copilot execution is opt-in and has a different security model from read-only
+synchronization. Contributions and feature requests are welcome.
 
 ## License
 
