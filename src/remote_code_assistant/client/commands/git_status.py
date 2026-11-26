@@ -1,7 +1,7 @@
-from git_sync.cli.consumer import render_summary
-from git_sync.domain.exceptions import ConfigurationError
+from remote_code_assistant.cli.pull import render_summary
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.domain.exceptions import ConfigurationError
 
 
 class GitStatus(Command):

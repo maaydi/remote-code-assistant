@@ -13,12 +13,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from git_sync.domain.exceptions import ConfigurationError
-from git_sync.domain.models import ChangeSetRequest
-from git_sync.producer.service import ProducerService
 from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.domain.exceptions import ConfigurationError
+from remote_code_assistant.domain.models import ChangeSetRequest
 from remote_code_assistant.models import AgentRequest, JobLogs, JobResponse
 from remote_code_assistant.server.agents import CodingAgent
+from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 log = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled", "timeout"}
@@ -37,7 +37,7 @@ class _Job:
 
 class JobManager:
     def __init__(
-        self, service: ProducerService, agent: CodingAgent, settings: CopilotSettings, token: str | None,
+        self, service: SnapshotService, agent: CodingAgent, settings: CopilotSettings, token: str | None,
     ) -> None:
         self.service = service
         self.agent = agent

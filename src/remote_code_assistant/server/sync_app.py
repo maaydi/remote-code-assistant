@@ -1,0 +1,154 @@
+"""FastAPI application exposing the snapshot REST API (``/health``, ``/api/v1/status``, ``/api/v1/changes``)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from remote_code_assistant import __version__
+from remote_code_assistant.domain.exceptions import (
+    ChangeSetTooLargeError,
+    ConcurrentModificationError,
+    GitCommandError,
+)
+from remote_code_assistant.domain.models import (
+    ChangeSet,
+    ChangeSetRequest,
+    ChangeSummary,
+    ErrorResponse,
+    HealthResponse,
+)
+from remote_code_assistant.security.authentication import TokenAuthenticator
+from remote_code_assistant.sync.snapshot_service import SnapshotService
+
+log = logging.getLogger(__name__)
+
+
+class RequestSizeLimitMiddleware:
+    """Rejects request bodies larger than ``max_bytes`` (header and streamed)."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers") or [])
+        declared = headers.get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.max_bytes):
+            await self._reject(send)
+            return
+
+        # Request bodies are small JSON documents: buffer them (bounded) so
+        # chunked uploads are limited too, then replay them to the app.
+        chunks: list[bytes] = []
+        received = 0
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                break
+            body = message.get("body", b"")
+            received += len(body)
+            if received > self.max_bytes:
+                await self._reject(send)
+                return
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+    async def _reject(self, send: Send) -> None:
+        response = JSONResponse({"detail": "request body too large"}, status_code=413)
+        await response({"type": "http"}, _empty_receive, send)
+
+
+async def _empty_receive() -> Message:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+_ERRORS = {
+    401: {"model": ErrorResponse, "description": "Missing or invalid token"},
+    409: {"model": ErrorResponse, "description": "Working tree changed during snapshot"},
+    413: {"model": ErrorResponse, "description": "Request or change set too large"},
+}
+
+
+def create_sync_app(
+    service: SnapshotService,
+    token: str,
+    *,
+    max_request_bytes: int = 1024 * 1024,
+    project_dependency: Callable[..., None] | None = None,
+    service_name: str = "remote-code-assistant-server",
+    version: str = __version__,
+    lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
+) -> FastAPI:
+    app = FastAPI(
+        title="Remote Code Assistant Server",
+        version=version,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,  # do not advertise the API surface to unauthenticated clients
+    )
+    app.add_middleware(RequestSizeLimitMiddleware, max_bytes=max_request_bytes)
+    auth = Depends(TokenAuthenticator(token))
+    protected = [auth]
+    if project_dependency is not None:
+        protected.append(Depends(project_dependency))
+
+    @app.exception_handler(ConcurrentModificationError)
+    async def _concurrent(_: Request, exc: ConcurrentModificationError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(ChangeSetTooLargeError)
+    async def _too_large(_: Request, exc: ChangeSetTooLargeError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=413)
+
+    @app.exception_handler(GitCommandError)
+    async def _git_failed(_: Request, exc: GitCommandError) -> JSONResponse:
+        log.error("git command failed: %s", exc)
+        return JSONResponse({"detail": "git inspection failed on the server"}, status_code=500)
+
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        return HealthResponse(version=version, service=service_name)
+
+    # Endpoints are sync functions: FastAPI runs them in a worker thread, so
+    # blocking Git subprocess calls never stall the event loop.
+    @app.get("/api/v1/status", response_model=ChangeSummary, dependencies=protected, responses=_ERRORS)
+    def get_status(include_untracked: bool = True) -> ChangeSummary:
+        return service.status(include_untracked)
+
+    @app.post("/api/v1/changes", response_model=ChangeSet, dependencies=protected, responses=_ERRORS)
+    def create_changes(request: ChangeSetRequest | None = Body(default=None)) -> ChangeSet:
+        change_set = service.create_change_set(request or ChangeSetRequest())
+        log.info("served change set %s (%d files)", change_set.change_id, len(change_set.files))
+        return change_set
+
+    @app.get(
+        "/api/v1/changes/{change_id}", response_model=ChangeSet, dependencies=protected, responses=_ERRORS
+    )
+    def get_changes(change_id: str) -> ChangeSet:
+        change_set = service.get_change_set(change_id)
+        if change_set is None:
+            raise HTTPException(status_code=404, detail="change set not found or expired")
+        return change_set
+
+    return app

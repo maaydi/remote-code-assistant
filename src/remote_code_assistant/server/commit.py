@@ -7,12 +7,12 @@ import re
 import threading
 from contextlib import nullcontext
 
-from git_sync import gitcmd
-from git_sync.domain.enums import FileOperation
-from git_sync.domain.exceptions import ConfigurationError, GitCommandError
-from git_sync.producer.service import ProducerService
+from remote_code_assistant.domain.enums import FileOperation
+from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
+from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.models import CommitRequest, CommitResponse
 from remote_code_assistant.server.jobs import JobManager
+from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 _AUTHOR = re.compile(r"([^<>\r\n]*[^<>\s])\s*<([^<>\s]+)>")
 
@@ -26,7 +26,7 @@ class StaleCommitError(RuntimeError):
 
 
 class CommitService:
-    def __init__(self, service: ProducerService, jobs: JobManager | None = None) -> None:
+    def __init__(self, service: SnapshotService, jobs: JobManager | None = None) -> None:
         self.service = service
         self.jobs = jobs
         self.lock = threading.Lock()

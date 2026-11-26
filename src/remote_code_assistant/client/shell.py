@@ -8,28 +8,28 @@ from pathlib import Path
 
 import typer
 
-from git_sync.cli.common import error, url_is_plaintext_remote, warn
-from git_sync.domain.exceptions import ConfigurationError, GitSyncError
 from remote_code_assistant import __version__
+from remote_code_assistant.cli.common import error, url_is_plaintext_remote, warn
 from remote_code_assistant.client.commands import default_registry
-from remote_code_assistant.client.connection import ServerClient
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.config import Settings
+from remote_code_assistant.domain.exceptions import ConfigurationError, RcaError
 from remote_code_assistant.models import ClientMetadata
 
 
 @contextmanager
 def open_context(settings: Settings) -> Iterator[CommandContext]:
     client = settings.client
-    if not client.producer_url:
+    if not client.server_url:
         raise ConfigurationError("server URL is not configured; use --server, RCA_SERVER_URL or rca init --server-url URL")
-    if url_is_plaintext_remote(client.producer_url):
+    if url_is_plaintext_remote(client.server_url):
         warn("connecting over plain HTTP; use HTTPS or a trusted network/SSH tunnel.")
     if not client.verify_tls:
         warn("TLS certificate verification is disabled.")
     verify: bool | str = str(client.ca_cert) if client.ca_cert else client.verify_tls
-    with ServerClient(
-        client.producer_url, settings.token, timeout=client.timeout, verify=verify,
+    with HttpClient(
+        client.server_url, settings.token, timeout=client.timeout, verify=verify,
         metadata=ClientMetadata(),
     ) as connection:
         projects = connection.projects().projects
@@ -65,5 +65,5 @@ def run_shell(settings: Settings) -> None:
                 typer.echo("Aborted.")
             except typer.Exit as exc:
                 typer.echo(f"Command ended (exit code {exc.exit_code}).")
-            except GitSyncError as exc:
+            except RcaError as exc:
                 error(str(exc))

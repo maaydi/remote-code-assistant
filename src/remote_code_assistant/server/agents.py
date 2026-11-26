@@ -7,8 +7,8 @@ import subprocess
 import threading
 from abc import ABC, abstractmethod
 
-from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.runtime import ExecutionRuntime
 
 

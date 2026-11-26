@@ -1,9 +1,9 @@
-from git_sync.cli.consumer import fetch_and_apply
-from git_sync.consumer.service import ConsumerService
-from git_sync.domain.enums import ConflictStrategy
-from git_sync.domain.exceptions import ConfigurationError
+from remote_code_assistant.cli.pull import fetch_and_apply
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.domain.enums import ConflictStrategy
+from remote_code_assistant.domain.exceptions import ConfigurationError
+from remote_code_assistant.sync.service import PullService
 
 
 class GitFetch(Command):
@@ -29,7 +29,7 @@ class GitFetch(Command):
             else ConflictStrategy.SKIP if "--skip-conflicts" in arguments
             else ConflictStrategy.ABORT
         )
-        service = ConsumerService(context.local_project, context.connection)
+        service = PullService(context.local_project, context.connection)
         fetch_and_apply(
             service, strategy=strategy, dry_run="--dry-run" in arguments,
             yes="--yes" in arguments or "-y" in arguments,

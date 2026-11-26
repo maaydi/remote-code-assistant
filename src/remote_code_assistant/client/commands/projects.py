@@ -1,8 +1,8 @@
 import typer
 
-from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.domain.exceptions import ConfigurationError
 
 
 class Projects(Command):

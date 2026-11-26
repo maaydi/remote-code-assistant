@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from git_sync.domain.models import ChangeSummary, FileChangeSummary
+from remote_code_assistant.domain.models import ChangeSummary, FileChangeSummary
 
 
 @dataclass

@@ -8,11 +8,8 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
-from git_sync.domain.exceptions import ConfigurationError, GitCommandError
-from git_sync.producer.server import create_app as create_sync_app
-from git_sync.producer.service import ProducerService
-from git_sync.security.authentication import TokenAuthenticator
 from remote_code_assistant import __version__
+from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
 from remote_code_assistant.models import (
     AgentRequest,
     CommitRequest,
@@ -22,12 +19,15 @@ from remote_code_assistant.models import (
     JobsResponse,
     ProjectsResponse,
 )
+from remote_code_assistant.security.authentication import TokenAuthenticator
 from remote_code_assistant.server.commit import CommitService
 from remote_code_assistant.server.jobs import JobManager
+from remote_code_assistant.server.sync_app import create_sync_app
+from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 
 def create_app(
-    service: ProducerService, token: str, *, max_request_bytes: int = 1024 * 1024,
+    service: SnapshotService, token: str, *, max_request_bytes: int = 1024 * 1024,
     jobs: JobManager | None = None,
 ) -> FastAPI:
     name = service.root.name

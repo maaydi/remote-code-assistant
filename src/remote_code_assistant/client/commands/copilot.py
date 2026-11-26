@@ -9,9 +9,9 @@ from uuid import uuid4
 import typer
 from pydantic import ValidationError
 
-from git_sync.domain.exceptions import ConfigurationError, ProducerUnavailableError
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.domain.exceptions import ConfigurationError, ServerUnavailableError
 from remote_code_assistant.models import AgentRequest
 
 
@@ -28,7 +28,7 @@ def _follow(context: CommandContext, job_id: str) -> None:
         try:
             batch = context.connection.job_logs(job_id, offset)
             failures = 0
-        except ProducerUnavailableError:
+        except ServerUnavailableError:
             failures += 1
             if failures > 5:
                 raise
@@ -97,7 +97,7 @@ class Copilot(Command):
         typer.echo(f"Request key: {request.idempotency_key}")
         try:
             job = context.connection.execute_copilot(request)
-        except ProducerUnavailableError:
+        except ServerUnavailableError:
             typer.echo("Connection interrupted; retrying the same request key...", err=True)
             job = context.connection.execute_copilot(request)
         typer.echo(f"Job ID: {job.id}")

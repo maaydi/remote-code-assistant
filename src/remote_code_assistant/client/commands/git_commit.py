@@ -1,11 +1,11 @@
 import typer
 from pydantic import ValidationError
 
-from git_sync.consumer.service import ConsumerService
-from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import CommitRequest
+from remote_code_assistant.sync.service import PullService
 
 
 class GitCommit(Command):
@@ -47,7 +47,7 @@ class GitCommit(Command):
         if not change_set.files:
             typer.echo("No remote changes to commit.")
             return
-        plan = ConsumerService(context.local_project, context.connection).prepare(change_set)
+        plan = PullService(context.local_project, context.connection).prepare(change_set)
         missing = [ev.change for ev in plan.evaluations if not ev.up_to_date]
         if missing:
             for change in missing:

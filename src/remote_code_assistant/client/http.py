@@ -1,0 +1,138 @@
+"""Authenticated HTTP client for the Remote Code Assistant server API."""
+
+from __future__ import annotations
+
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from remote_code_assistant.domain.exceptions import (
+    AuthenticationError,
+    RemoteConcurrentModificationError,
+    ServerError,
+    ServerUnavailableError,
+)
+from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, ChangeSummary, HealthResponse
+from remote_code_assistant.models import (
+    AgentRequest,
+    ClientMetadata,
+    CommitRequest,
+    CommitResponse,
+    JobLogs,
+    JobResponse,
+    JobsResponse,
+    ProjectsResponse,
+)
+
+M = TypeVar("M", bound=BaseModel)
+
+SERVICE_LABEL = "server"
+TOKEN_ENV = "RCA_TOKEN"
+
+
+class HttpClient:
+    """Talks to ``rca server``. One instance per session; use it as a context manager."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str | None,
+        *,
+        metadata: ClientMetadata | None = None,
+        timeout: float = 60.0,
+        verify: bool | str = True,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        if not base_url.startswith(("http://", "https://")):
+            raise ServerError(f"{SERVICE_LABEL} URL must start with http:// or https://: {base_url!r}")
+        self.base_url = base_url.rstrip("/")
+        self.metadata = metadata or ClientMetadata()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if http_client is None:
+            self._http = httpx.Client(
+                base_url=self.base_url, headers=headers, timeout=timeout, verify=verify
+            )
+        else:
+            self._http = http_client
+            self._http.headers.update(headers)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> HttpClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ API
+    def health(self) -> HealthResponse:
+        return self._request("GET", "/health", HealthResponse)
+
+    def projects(self) -> ProjectsResponse:
+        return self._request("GET", "/api/v1/projects", ProjectsResponse)
+
+    def status(self, include_untracked: bool = True) -> ChangeSummary:
+        params = {"include_untracked": str(include_untracked).lower()}
+        return self._request("GET", "/api/v1/status", ChangeSummary, params=params)
+
+    def create_change_set(self, include_untracked: bool = True) -> ChangeSet:
+        body = ChangeSetRequest(include_untracked=include_untracked).model_dump()
+        return self._request("POST", "/api/v1/changes", ChangeSet, json=body)
+
+    def get_change_set(self, change_id: str) -> ChangeSet:
+        return self._request("GET", f"/api/v1/changes/{change_id}", ChangeSet)
+
+    def execute_copilot(self, request: AgentRequest) -> JobResponse:
+        return self._request(
+            "POST", "/api/v1/agents/copilot/execute", JobResponse, json=request.model_dump(),
+        )
+
+    def jobs(self) -> JobsResponse:
+        return self._request("GET", "/api/v1/jobs", JobsResponse)
+
+    def job(self, job_id: str) -> JobResponse:
+        return self._request("GET", f"/api/v1/jobs/{job_id}", JobResponse)
+
+    def job_logs(self, job_id: str, offset: int) -> JobLogs:
+        return self._request("GET", f"/api/v1/jobs/{job_id}/logs", JobLogs, params={"offset": offset})
+
+    def cancel_job(self, job_id: str) -> JobResponse:
+        return self._request("POST", f"/api/v1/jobs/{job_id}/cancel", JobResponse)
+
+    def commit(self, request: CommitRequest) -> CommitResponse:
+        return self._request("POST", "/api/v1/commit", CommitResponse, json=request.model_dump(mode="json"))
+
+    # ------------------------------------------------------------- internals
+    def _request(self, method: str, path: str, model: type[M], **kwargs: Any) -> M:
+        if self.metadata.project is not None and path.startswith(("/api/v1/status", "/api/v1/changes")):
+            kwargs["params"] = {**kwargs.get("params", {}), "project": self.metadata.project}
+        try:
+            response = self._http.request(method, path, **kwargs)
+        except httpx.TimeoutException as exc:
+            raise ServerUnavailableError(f"timed out talking to {SERVICE_LABEL} at {self.base_url}") from exc
+        except httpx.TransportError as exc:
+            raise ServerUnavailableError(
+                f"cannot reach {SERVICE_LABEL} at {self.base_url}: {exc.__class__.__name__}: {exc}"
+            ) from exc
+
+        if response.status_code == 401:
+            raise AuthenticationError(
+                f"{SERVICE_LABEL} rejected the token (HTTP 401); check --token / {TOKEN_ENV}"
+            )
+        if response.status_code == 409:
+            raise RemoteConcurrentModificationError(f"{SERVICE_LABEL}: {self._detail(response)}")
+        if response.status_code >= 400:
+            raise ServerError(f"{SERVICE_LABEL} returned HTTP {response.status_code}: {self._detail(response)}")
+        try:
+            return model.model_validate_json(response.content)
+        except ValidationError as exc:
+            raise ServerError(f"invalid response from {SERVICE_LABEL} for {path}: {exc}") from exc
+
+    @staticmethod
+    def _detail(response: httpx.Response) -> str:
+        try:
+            return str(response.json().get("detail", response.text))
+        except ValueError:
+            return response.text[:200]

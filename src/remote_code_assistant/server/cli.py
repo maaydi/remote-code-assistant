@@ -8,14 +8,14 @@ from typing import Annotated
 
 import typer
 
-from git_sync.cli.common import handle_errors, warn
-from git_sync.cli.producer import serve
-from git_sync.domain.exceptions import ConfigurationError
+from remote_code_assistant.cli.common import handle_errors, report_deprecations, warn
 from remote_code_assistant.config import load_settings
+from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.agents import CopilotAgent
 from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.jobs import JobManager
 from remote_code_assistant.server.runtime import create_runtime
+from remote_code_assistant.server.startup import serve
 
 
 @handle_errors
@@ -47,6 +47,7 @@ def server(
         "security": {"token": token if token is not None else inherited_token},
         "copilot": {"runtime": copilot_runtime, "executable": copilot_executable},
     })
+    report_deprecations(settings)
     def app_factory(service, secret, *, max_request_bytes):
         jobs = None
         if settings.copilot.enabled:
@@ -70,7 +71,4 @@ def server(
             )
         return create_app(service, secret, max_request_bytes=max_request_bytes, jobs=jobs)
 
-    serve(
-        settings.sync_settings(), log_level, app_factory=app_factory,
-        label="Remote Code Assistant server", token_env="RCA_TOKEN",
-    )
+    serve(settings, log_level, app_factory=app_factory)

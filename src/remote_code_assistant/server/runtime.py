@@ -15,13 +15,13 @@ import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from git_sync import gitcmd
-from git_sync.consumer.conflict_detector import DeleteAction, WriteAction
-from git_sync.consumer.file_applier import FileApplier
-from git_sync.domain.enums import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK
-from git_sync.domain.exceptions import ConfigurationError
-from git_sync.security.path_validator import safe_join, validate_symlink_target
 from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.domain.enums import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK
+from remote_code_assistant.domain.exceptions import ConfigurationError
+from remote_code_assistant.git import cmd as gitcmd
+from remote_code_assistant.security.path_validator import safe_join, validate_symlink_target
+from remote_code_assistant.sync.applier import FileApplier, backup_base
+from remote_code_assistant.sync.conflicts import DeleteAction, WriteAction
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -355,7 +355,7 @@ class DockerRuntime(ExecutionRuntime):
                     validate_symlink_target(self.root, path, data.decode("utf-8"))
                 actions.append(WriteAction(path, data, mode, digest))
             if actions:
-                applied = FileApplier(self.root, gitcmd.git_dir(self.root) / "git-sync").apply(actions, job_id)
+                applied = FileApplier(self.root, backup_base(self.root)).apply(actions, job_id)
                 warnings.extend(applied.warnings)
             return warnings
         finally:

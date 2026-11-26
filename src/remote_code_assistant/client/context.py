@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from git_sync.domain.exceptions import ConfigurationError
-from remote_code_assistant.client.connection import ServerClient
+from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.domain.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from remote_code_assistant.client.commands.registry import CommandRegistry
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class CommandContext:
-    connection: ServerClient
+    connection: HttpClient
     local_project: Path
     registry: CommandRegistry
     running: bool = True
