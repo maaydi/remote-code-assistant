@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from git_sync.cli.common import handle_errors
+from git_sync.cli.common import handle_errors, warn
 from git_sync.cli.producer import serve
+from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.config import load_settings
 from remote_code_assistant.server.api import create_app
+from remote_code_assistant.server.agents import CopilotAgent
+from remote_code_assistant.server.jobs import JobManager
+from remote_code_assistant.server.runtime import create_runtime
 
 
 @handle_errors
@@ -26,6 +31,8 @@ def server(
     max_request_bytes: Annotated[int | None, typer.Option()] = None,
     max_file_bytes: Annotated[int | None, typer.Option()] = None,
     max_total_bytes: Annotated[int | None, typer.Option()] = None,
+    copilot_runtime: Annotated[str | None, typer.Option("--copilot-runtime", help="docker (default) or host (no isolation).")] = None,
+    copilot_executable: Annotated[str | None, typer.Option("--copilot-executable", help="Host Copilot native executable.")] = None,
     log_level: Annotated[str, typer.Option()] = "info",
 ) -> None:
     """Serve one Git project on the remote machine."""
@@ -38,8 +45,32 @@ def server(
             "max_total_bytes": max_total_bytes,
         },
         "security": {"token": token if token is not None else inherited_token},
+        "copilot": {"runtime": copilot_runtime, "executable": copilot_executable},
     })
+    def app_factory(service, secret, *, max_request_bytes):
+        jobs = None
+        if settings.copilot.enabled:
+            for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
+                if path and path.expanduser().resolve().is_relative_to(service.root.resolve()):
+                    raise ConfigurationError("server configuration and TLS files must be outside the Copilot project")
+            copilot_token = os.environ.get("COPILOT_GITHUB_TOKEN")
+            if settings.copilot.runtime == "host":
+                warn(
+                    "Copilot host execution has no isolation: the agent can access the "
+                    "server account's files, credentials, Git metadata, and network."
+                )
+                copilot_token = copilot_token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+            runtime = create_runtime(
+                service.root, settings.copilot,
+                forbidden_secrets=tuple(value for value in (secret, copilot_token) if value),
+            )
+            jobs = JobManager(
+                service, CopilotAgent(runtime, settings.copilot), settings.copilot,
+                copilot_token,
+            )
+        return create_app(service, secret, max_request_bytes=max_request_bytes, jobs=jobs)
+
     serve(
-        settings.sync_settings(), log_level, app_factory=create_app,
+        settings.sync_settings(), log_level, app_factory=app_factory,
         label="Remote Code Assistant server", token_env="RCA_TOKEN",
     )

@@ -7,9 +7,9 @@ import sys
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from git_sync.config import settings as legacy
 from git_sync.domain.exceptions import ConfigurationError
@@ -23,12 +23,35 @@ class ClientSettings(legacy.ConsumerSettings):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class CopilotSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    runtime: Literal["docker", "host"] = "docker"
+    executable: str = Field(default="copilot", min_length=1)
+    image: str = "rca-copilot:latest"
+    timeout: int = Field(default=1800, gt=0)
+    max_timeout: int = Field(default=3600, gt=0)
+    max_output_bytes: int = Field(default=2 * 1024 * 1024, gt=0)
+    max_workspace_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
+    max_file_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
+    max_jobs: int = Field(default=1000, gt=0)
+    allowed_tools: str = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
+
+    @model_validator(mode="after")
+    def validate_timeout(self) -> CopilotSettings:
+        if self.timeout > self.max_timeout:
+            raise ValueError("copilot.timeout cannot exceed copilot.max_timeout")
+        return self
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     server: legacy.ProducerSettings = Field(default_factory=legacy.ProducerSettings)
     client: ClientSettings = Field(default_factory=ClientSettings)
     security: legacy.SecuritySettings = Field(default_factory=legacy.SecuritySettings)
+    copilot: CopilotSettings = Field(default_factory=CopilotSettings)
     config_file: Path | None = Field(default=None, exclude=True)
 
     @property
@@ -85,7 +108,10 @@ def load_settings(
             path = legacy.discover_config(None, env)
 
     data = _read(path) if path else {}
-    models = {"server": legacy.ProducerSettings, "client": ClientSettings, "security": legacy.SecuritySettings}
+    models = {
+        "server": legacy.ProducerSettings, "client": ClientSettings,
+        "security": legacy.SecuritySettings, "copilot": CopilotSettings,
+    }
     for section, model in models.items():
         if section in data and not isinstance(data[section], dict):
             raise ConfigurationError(f"[{section}] must be a configuration table")

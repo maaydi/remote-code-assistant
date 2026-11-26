@@ -1,6 +1,7 @@
 """Built-in Git commands. Register additional strategies here."""
 
 from remote_code_assistant.client.commands.change_directory import ChangeDirectory
+from remote_code_assistant.client.commands.copilot import Cancel, Copilot, Job, Jobs
 from remote_code_assistant.client.commands.exit import Exit
 from remote_code_assistant.client.commands.git_fetch import GitFetch
 from remote_code_assistant.client.commands.git_status import GitStatus
@@ -10,4 +11,17 @@ from remote_code_assistant.client.commands.registry import CommandRegistry
 
 
 def default_registry() -> CommandRegistry:
-    return CommandRegistry([Help(), Projects(), ChangeDirectory(), GitStatus(), GitFetch(), Exit()])
+    return CommandRegistry(
+        [
+            Help(),
+            Projects(),
+            ChangeDirectory(),
+            GitStatus(),
+            GitFetch(),
+            Copilot(),
+            Jobs(),
+            Job(),
+            Cancel(),
+            Exit(),
+        ]
+    )

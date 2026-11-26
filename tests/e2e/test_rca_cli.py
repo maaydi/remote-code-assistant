@@ -55,13 +55,13 @@ def test_shell_preview_decline_and_recover_from_unknown_command(live_rca):
     before = tree_snapshot(local)
     result = runner.invoke(app, _options(local, url), input=(
         "/help\n/projects\n/status\n/fetch --dry-run\n"
-        "/fetch\nn\n/copilot\n/help fetch\n/exit\n"
+        "/fetch\nn\n/not-a-command\n/help fetch\n/exit\n"
     ))
     assert result.exit_code == 0, result.output
     assert "my-app >" in result.output
     assert "Dry run: no files were changed." in result.output
     assert "Aborted. No files were changed." in result.output
-    assert "unknown command '/copilot'" in result.output
+    assert "unknown command '/not-a-command'" in result.output
     assert "Example: /fetch --dry-run" in result.output
     assert tree_snapshot(local) == before
 
@@ -159,6 +159,39 @@ def test_scriptable_commands_reject_explicit_wrong_project(live_rca):
     assert "unknown remote project" in result.output
 
 
+def test_commit_requires_fetch_then_commits_only_in_server_repository(live_rca):
+    remote, local, url = live_rca
+    _changes(remote)
+    remote_head = git(remote, "rev-parse", "HEAD")
+    local_head = git(local, "rev-parse", "HEAD")
+    options = _options(local, url)
+
+    early = runner.invoke(app, [*options, "commit", "-m", "Remote work", "--yes"])
+    assert early.exit_code != 0
+    assert "run /fetch before /commit" in early.output
+    assert git(remote, "rev-parse", "HEAD") == remote_head
+
+    assert runner.invoke(app, [*options, "fetch", "--yes"]).exit_code == 0
+    shell = runner.invoke(app, options, input='/commit -m "Remote work"\nn\n/exit\n')
+    assert "Aborted. Nothing was committed." in shell.output
+    assert git(remote, "rev-parse", "HEAD") == remote_head
+
+    committed = runner.invoke(app, [*options, "commit", "-m", "Remote work", "--yes"])
+    assert committed.exit_code == 0, committed.output
+    assert "Nothing was pushed." in committed.output
+    assert git(remote, "status", "--porcelain") == ""
+    assert git(remote, "log", "-1", "--format=%s") == "Remote work\n"
+    assert set(git(remote, "show", "--no-renames", "--name-only", "--format=", "HEAD").split()) == {
+        "README.md", "new.bin", "src/legacy/old_service.py", "src/api/old_route.py", "src/api/new_route.py",
+    }
+    assert git(local, "rev-parse", "HEAD") == local_head
+    assert tree_snapshot(local) == tree_snapshot(remote)
+
+    again = runner.invoke(app, [*options, "commit", "-m", "Again", "--yes"])
+    assert again.exit_code == 0, again.output
+    assert "No remote changes to commit." in again.output
+
+
 def test_shell_ctrl_c_does_not_end_session_and_eof_exits(live_rca, monkeypatch):
     _, local, url = live_rca
     lines = iter([KeyboardInterrupt(), "/help", EOFError()])
@@ -204,3 +237,28 @@ def test_version_and_missing_connection_configuration():
     assert version.exit_code == 0 and "remote-code-assistant 2.0.0" in version.output
     missing = runner.invoke(app)
     assert missing.exit_code == 2 and "server URL is not configured" in missing.output
+
+
+def test_server_can_select_host_runtime_without_copilot_token(repo, monkeypatch):
+    from remote_code_assistant.server.runtime import HostRuntime
+
+    captured = {}
+    monkeypatch.setenv("RCA_COPILOT_ENABLED", "true")
+    monkeypatch.setenv("RCA_TOKEN", TOKEN)
+    for name in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    def runtime(root, settings, **kwargs):
+        captured["runtime"] = settings.runtime
+        captured["executable"] = settings.executable
+        return HostRuntime(root, settings)
+
+    monkeypatch.setattr("remote_code_assistant.server.cli.create_runtime", runtime)
+    monkeypatch.setattr("git_sync.cli.producer.uvicorn.run", lambda *args, **kwargs: None)
+    result = runner.invoke(app, [
+        "server", "--project", str(repo), "--copilot-runtime", "host",
+        "--copilot-executable", "custom-copilot",
+    ])
+    assert result.exit_code == 0, result.output
+    assert captured == {"runtime": "host", "executable": "custom-copilot"}
+    assert "host execution has no isolation" in result.output

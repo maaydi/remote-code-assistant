@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from shlex import quote
+from shlex import join, quote
 from typing import Annotated
 
 import typer
@@ -161,6 +161,66 @@ def fetch(
         ) if enabled
     ]
     _selected_command(ctx, remote_project, " ".join(["/fetch", *flags]))
+
+
+@app.command("commit")
+@handle_errors
+def commit(
+    ctx: typer.Context,
+    message: Annotated[str, typer.Option("--message", "-m", help="Commit message.")],
+    remote_project: Annotated[str | None, typer.Argument(help="Optional name; defaults to the server's project.")] = None,
+    author: Annotated[str | None, typer.Option("--author", help='Commit identity, "Name <email>".')] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Commit already fetched remote changes in the server repository (no push)."""
+    args = ["/commit", "--message", message]
+    if author is not None:
+        args.extend(("--author", author))
+    if yes:
+        args.append("--yes")
+    _selected_command(ctx, remote_project, join(args))
+
+
+@app.command("copilot")
+@handle_errors
+def copilot(
+    ctx: typer.Context,
+    prompt: Annotated[str, typer.Option("--prompt", help="Task for the remote agent.")],
+    remote_project: Annotated[str | None, typer.Option("--project")] = None,
+    timeout: Annotated[int | None, typer.Option("--timeout")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    idempotency_key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
+) -> None:
+    """Run Copilot in the remote server's isolated workspace."""
+    args = ["/copilot", "--prompt", prompt]
+    for option, value in (("--timeout", timeout), ("--model", model), ("--idempotency-key", idempotency_key)):
+        if value is not None:
+            args.extend((option, str(value)))
+    if dry_run:
+        args.append("--dry-run")
+    _selected_command(ctx, remote_project, join(args))
+
+
+@app.command("jobs")
+@handle_errors
+def jobs(ctx: typer.Context) -> None:
+    """List remote agent jobs."""
+    _selected_command(ctx, None, "/jobs")
+
+
+@app.command("job")
+@handle_errors
+def job(ctx: typer.Context, job_id: str) -> None:
+    """Reconnect to a remote job."""
+    _selected_command(ctx, None, join(["/job", job_id]))
+
+
+@app.command("cancel")
+@handle_errors
+def cancel(ctx: typer.Context, job_id: str) -> None:
+    """Request cancellation of a remote job."""
+    _selected_command(ctx, None, join(["/cancel", job_id]))
 
 
 @app.command("config")

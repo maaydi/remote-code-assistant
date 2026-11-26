@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import TOKEN, make_service, write
+from conftest import TOKEN, git, make_service, write
 from git_sync.consumer.client import ProducerClient
 from git_sync.domain.exceptions import AuthenticationError
 from remote_code_assistant.client.connection import ServerClient
@@ -69,3 +69,57 @@ def test_rca_authentication_errors_use_new_token_environment_name(repo):
     ) as client:
         with pytest.raises(AuthenticationError, match="server rejected.*RCA_TOKEN"):
             client.projects()
+
+
+def _commit_body(api, repo, **extra):
+    summary = api.get("/api/v1/status", headers=AUTH).json()
+    return {
+        "project": repo.name, "message": "Remote work", "head": summary["repository"]["head"],
+        "files": summary["files"], **extra,
+    }
+
+
+def test_commit_rejects_changes_that_differ_from_the_fetched_snapshot(repo):
+    write(repo, "a.txt", "fetched")
+    with TestClient(create_app(make_service(repo), TOKEN)) as api:
+        body = _commit_body(api, repo)
+        write(repo, "a.txt", "changed after fetch")
+        response = api.post("/api/v1/commit", headers=AUTH, json=body)
+        assert response.status_code == 409
+        assert "run /fetch again" in response.json()["detail"]
+        assert git(repo, "status", "--porcelain") == "?? a.txt\n"
+
+
+def test_commit_uses_requested_author_identity(repo):
+    git(repo, "config", "--unset", "user.name")
+    git(repo, "config", "--unset", "user.email")
+    write(repo, "a.txt", "fetched")
+    with TestClient(create_app(make_service(repo), TOKEN)) as api:
+        invalid = api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo, author="no email"))
+        assert invalid.status_code == 400
+        response = api.post(
+            "/api/v1/commit", headers=AUTH, json=_commit_body(api, repo, author="Remote Bot <bot@example.com>"),
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["files"] == 1
+        assert git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
+            "Remote Bot <bot@example.com>|Remote Bot <bot@example.com>\n"
+        )
+
+
+def test_commit_is_rejected_while_copilot_job_is_running(repo):
+    from remote_code_assistant.config import CopilotSettings
+    from remote_code_assistant.models import AgentRequest, JobResponse
+    from remote_code_assistant.server.jobs import JobManager, _Job
+
+    write(repo, "a.txt", "fetched")
+    service = make_service(repo)
+    jobs = JobManager(service, None, CopilotSettings(enabled=True), None)
+    request = AgentRequest(project=repo.name, prompt="task", idempotency_key="key")
+    jobs.jobs["running"] = _Job(request, JobResponse(id="running", project=repo.name, status="running"))
+    with TestClient(create_app(service, TOKEN, jobs=jobs)) as api:
+        response = api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo))
+        assert response.status_code == 409
+        assert "Copilot job is running" in response.json()["detail"]
+        jobs.jobs["running"].response.status = "completed"
+        assert api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo)).status_code == 200

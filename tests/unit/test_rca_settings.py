@@ -40,6 +40,19 @@ def test_new_environment_overrides_legacy_and_cli_overrides_both(tmp_path):
     assert settings.client.producer_url == "http://cli"
 
 
+def test_host_runtime_configuration_is_opt_in_and_supports_overrides(tmp_path):
+    assert load_settings(env={}).copilot.runtime == "docker"
+    config = tmp_path / "host.toml"
+    config.write_text('[copilot]\nruntime = "host"\nexecutable = "custom-copilot"\n')
+    settings = load_settings(config, env={})
+    assert settings.copilot.runtime == "host"
+    assert settings.copilot.executable == "custom-copilot"
+    assert load_settings(config, env={"RCA_COPILOT_RUNTIME": "docker"}).copilot.runtime == "docker"
+    assert load_settings(config, {"copilot": {"runtime": "host"}}, {"RCA_COPILOT_RUNTIME": "docker"}).copilot.runtime == "host"
+    with pytest.raises(ConfigurationError, match="invalid configuration"):
+        load_settings(config, env={"RCA_COPILOT_RUNTIME": "invalid"})
+
+
 def test_legacy_configuration_is_discovered_without_rewriting(tmp_path):
     path = tmp_path / "git-sync.toml"
     update_config_file(path, {"consumer": {"producer_url": "http://legacy"}, "security": {"token": TOKEN}})

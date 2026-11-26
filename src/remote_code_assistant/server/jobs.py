@@ -1,0 +1,267 @@
+"""In-memory, asynchronous execution management."""
+
+from __future__ import annotations
+
+import codecs
+import io
+import logging
+import os
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+from git_sync.domain.exceptions import ConfigurationError
+from git_sync.domain.models import ChangeSetRequest
+from git_sync.producer.service import ProducerService
+from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.models import AgentRequest, JobLogs, JobResponse
+from remote_code_assistant.server.agents import CodingAgent
+
+log = logging.getLogger(__name__)
+TERMINAL = {"completed", "failed", "cancelled", "timeout"}
+
+
+@dataclass
+class _Job:
+    request: AgentRequest
+    response: JobResponse
+    logs: io.StringIO = field(default_factory=io.StringIO)
+    output_bytes: int = 0
+    truncated: bool = False
+    stop: threading.Event = field(default_factory=threading.Event)
+    stop_reason: str | None = None
+
+
+class JobManager:
+    def __init__(
+        self, service: ProducerService, agent: CodingAgent, settings: CopilotSettings, token: str | None,
+    ) -> None:
+        self.service = service
+        self.agent = agent
+        self.settings = settings
+        self.token = token
+        self.lock = threading.RLock()
+        self.jobs: dict[str, _Job] = {}
+        self.keys: dict[str, str] = {}
+        self.threads: dict[str, threading.Thread] = {}
+        self.paused_reason: str | None = None
+
+    @contextmanager
+    def paused(self, reason: str) -> Iterator[None]:
+        """Reject new jobs while a repository operation runs; fail if a job is active."""
+        with self.lock:
+            if any(job.response.status not in TERMINAL for job in self.jobs.values()):
+                raise RuntimeError("a Copilot job is running; wait for it to finish or cancel it first")
+            if self.paused_reason:
+                raise RuntimeError(self.paused_reason)
+            self.paused_reason = reason
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.paused_reason = None
+
+    def create(self, request: AgentRequest) -> JobResponse:
+        if not self.settings.enabled:
+            raise ConfigurationError("Copilot execution is disabled on the server")
+        if request.project != self.service.root.name:
+            raise LookupError("unknown project")
+        if not request.prompt.strip():
+            raise ConfigurationError("prompt cannot be empty")
+        if request.timeout is not None and request.timeout > self.settings.max_timeout:
+            raise ConfigurationError("requested timeout exceeds the server limit")
+        if not request.dry_run and self.agent.requires_token and not self.token:
+            raise ConfigurationError("COPILOT_GITHUB_TOKEN is not configured on the server")
+        if self.token and ("\n" in self.token or "\r" in self.token):
+            raise ConfigurationError("COPILOT_GITHUB_TOKEN contains a newline")
+        with self.lock:
+            existing = self.keys.get(request.idempotency_key)
+            if existing:
+                job = self.jobs[existing]
+                if job.request != request:
+                    raise ValueError("idempotency key was already used for a different request")
+                return job.response.model_copy(deep=True)
+            if self.paused_reason:
+                raise RuntimeError(self.paused_reason)
+            if any(job.response.status not in TERMINAL for job in self.jobs.values()):
+                raise RuntimeError("another job is already running for this project")
+            if len(self.jobs) >= self.settings.max_jobs:
+                raise RuntimeError("job history is full; restart the server to clear it")
+            job_id = uuid4().hex
+            job = _Job(request, JobResponse(id=job_id, project=request.project, status="pending"))
+            self.jobs[job_id] = job
+            self.keys[request.idempotency_key] = job_id
+            thread = threading.Thread(target=self._run, args=(job,), daemon=True, name=f"rca-{job_id}")
+            self.threads[job_id] = thread
+            thread.start()
+            return job.response.model_copy(deep=True)
+
+    def shutdown(self) -> None:
+        with self.lock:
+            for job in self.jobs.values():
+                if job.response.status not in TERMINAL:
+                    job.stop_reason = "cancelled"
+                    job.stop.set()
+            threads = list(self.threads.values())
+        for thread in threads:
+            thread.join(timeout=30)
+            if thread.is_alive():
+                log.error("job %s did not stop during server shutdown", thread.name)
+
+    def get(self, job_id: str) -> JobResponse:
+        with self.lock:
+            return self._get(job_id).response.model_copy(deep=True)
+
+    def list(self) -> list[JobResponse]:
+        with self.lock:
+            return [job.response.model_copy(deep=True) for job in self.jobs.values()]
+
+    def logs(self, job_id: str, offset: int) -> JobLogs:
+        with self.lock:
+            job = self._get(job_id)
+            output = job.logs.getvalue()
+            if offset > len(output):
+                raise ValueError("log offset exceeds available output")
+            return JobLogs(
+                lines=[output[offset:]] if offset < len(output) else [],
+                next_offset=len(output), status=job.response.status,
+            )
+
+    def cancel(self, job_id: str) -> JobResponse:
+        with self.lock:
+            job = self._get(job_id)
+            if job.response.status not in TERMINAL:
+                job.stop_reason = "cancelled"
+                job.stop.set()
+            return job.response.model_copy(deep=True)
+
+    def _get(self, job_id: str) -> _Job:
+        try:
+            return self.jobs[job_id]
+        except KeyError as exc:
+            raise LookupError("job not found") from exc
+
+    def _append(self, job: _Job, text: str, *, notice: bool = False) -> None:
+        if not text:
+            return
+        with self.lock:
+            if notice:
+                job.logs.write(text)
+                return
+            if job.truncated:
+                return
+            remaining = self.settings.max_output_bytes - job.output_bytes
+            data = text.encode("utf-8")
+            job.logs.write(data[:remaining].decode("utf-8", "ignore"))
+            job.output_bytes += min(len(data), remaining)
+            if len(data) > remaining:
+                job.logs.write("\n[output truncated by server]\n")
+                job.truncated = True
+
+    def _run(self, job: _Job) -> None:
+        try:
+            with self.lock:
+                if job.stop.is_set():
+                    job.response.status = "cancelled"
+                    return
+                job.response.status = "running"
+            version, arguments = self.agent.prepare(job.request.prompt, job.request.model)
+            with self.lock:
+                job.response.version = version
+            self._append(job, f"Copilot version: {version}\n")
+            if job.stop.is_set():
+                with self.lock:
+                    job.response.status = "cancelled"
+                return
+            if job.request.dry_run:
+                self._append(job, "Dry run: Copilot was not started.\n")
+                with self.lock:
+                    job.response.status = "completed"
+                return
+            try:
+                process = self.agent.start(job.response.id, arguments, self.token or "", job.stop)
+            except InterruptedError:
+                if not job.stop.is_set():
+                    raise
+                with self.lock:
+                    job.response.status = job.stop_reason or "cancelled"
+                return
+            finished = threading.Event()
+            killer = threading.Thread(target=self._monitor, args=(job, finished), daemon=True)
+            killer.start()
+            try:
+                assert process.stdout is not None
+                self._read_output(job, process.stdout.fileno())
+                exit_code = process.wait()
+            finally:
+                if process.poll() is None:
+                    job.stop.set()
+                    process.wait()
+                finished.set()
+                killer.join()
+                if process.stdout is not None:
+                    process.stdout.close()
+                for warning in self.agent.finish(job.response.id):
+                    self._append(job, warning + "\n", notice=True)
+            with self.lock:
+                job.response.exit_code = exit_code
+            snapshot = self.service.create_change_set(ChangeSetRequest())
+            with self.lock:
+                job.response.change_id = snapshot.change_id
+                job.response.changes = snapshot.to_summary()
+                job.response.status = job.stop_reason or ("completed" if exit_code == 0 else "failed")
+                if exit_code != 0 and not job.stop_reason:
+                    job.response.error = f"Copilot exited with code {exit_code}"
+        except Exception as exc:
+            message = str(exc)
+            if self.token:
+                message = message.replace(self.token, "[REDACTED]")
+            log.error("Copilot job %s failed: %s", job.response.id, message)
+            with self.lock:
+                job.response.status = "failed"
+                job.response.error = message
+
+    def _monitor(self, job: _Job, finished: threading.Event) -> None:
+        timeout = min(job.request.timeout or self.settings.timeout, self.settings.max_timeout)
+        deadline = time.monotonic() + timeout
+        while not finished.wait(0.25):
+            if time.monotonic() >= deadline:
+                with self.lock:
+                    if not job.stop.is_set():
+                        job.stop_reason = "timeout"
+                        job.stop.set()
+            if job.stop.is_set():
+                try:
+                    self.agent.cancel(job.response.id)
+                except ConfigurationError as exc:
+                    self._append(job, f"Failed to stop execution: {exc}\n")
+                    log.error("failed to stop job %s: %s", job.response.id, exc)
+                # Retry until the execution exits, including startup races.
+                finished.wait(0.5)
+
+    def _read_output(self, job: _Job, fd: int) -> None:
+        token = (self.token or "").encode("utf-8")
+        pending = b""
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        while True:
+            chunk = os.read(fd, 4096)
+            pending += chunk
+            safe_length = max(0, len(pending) - max(len(token) - 1, 0)) if chunk else len(pending)
+            output = bytearray()
+            while token:
+                index = pending.find(token)
+                if index < 0 or index >= safe_length:
+                    break
+                consumed = index + len(token)
+                output.extend(pending[:index])
+                output.extend(b"[REDACTED]")
+                pending = pending[consumed:]
+                safe_length = max(0, safe_length - consumed)
+            output.extend(pending[:safe_length])
+            pending = pending[safe_length:]
+            self._append(job, decoder.decode(bytes(output), final=not chunk))
+            if not chunk:
+                return
