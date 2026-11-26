@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 from conftest import can_symlink
 
-from git_sync.domain.exceptions import PathValidationError, SymlinkTraversalError
-from git_sync.security.path_validator import safe_join, validate_relative_path, validate_symlink_target
+from remote_code_assistant.domain.exceptions import PathValidationError, SymlinkTraversalError
+from remote_code_assistant.security.path_validator import safe_join, validate_relative_path, validate_symlink_target
 
 
 @pytest.mark.parametrize(

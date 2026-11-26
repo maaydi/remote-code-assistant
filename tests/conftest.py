@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from git_sync.consumer.client import ProducerClient
-from git_sync.producer.server import create_app
-from git_sync.producer.service import ProducerService
+from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.server.sync_app import create_sync_app
+from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 TOKEN = "test-token-0123456789abcdef"
 
@@ -102,8 +102,8 @@ def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
     return producer, consumer
 
 
-def make_service(root: Path, **kwargs: int) -> ProducerService:
-    return ProducerService(
+def make_service(root: Path, **kwargs: int) -> SnapshotService:
+    return SnapshotService(
         root,
         max_file_bytes=kwargs.get("max_file_bytes", 100 * 1024 * 1024),
         max_total_bytes=kwargs.get("max_total_bytes", 1024 * 1024 * 1024),
@@ -111,13 +111,13 @@ def make_service(root: Path, **kwargs: int) -> ProducerService:
 
 
 @pytest.fixture
-def client_factory() -> Iterator[Callable[..., ProducerClient]]:
-    """Build a ProducerClient talking in-process to a producer app for ``root``."""
-    clients: list[ProducerClient] = []
+def client_factory() -> Iterator[Callable[..., HttpClient]]:
+    """Build a HttpClient talking in-process to a producer app for ``root``."""
+    clients: list[HttpClient] = []
 
-    def factory(root: Path, token: str = TOKEN, **service_kwargs: int) -> ProducerClient:
-        app = create_app(make_service(root, **service_kwargs), TOKEN)
-        client = ProducerClient("http://testserver", token, http_client=TestClient(app))
+    def factory(root: Path, token: str = TOKEN, **service_kwargs: int) -> HttpClient:
+        app = create_sync_app(make_service(root, **service_kwargs), TOKEN)
+        client = HttpClient("http://testserver", token, http_client=TestClient(app))
         clients.append(client)
         return client
 

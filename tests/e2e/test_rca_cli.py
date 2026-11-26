@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from remote_code_assistant import __version__
-from remote_code_assistant.cli import app
+from remote_code_assistant.cli.main import app
 from remote_code_assistant.config import load_settings
 from remote_code_assistant.server.api import create_app
 
@@ -226,7 +226,7 @@ def test_server_command_uses_new_configuration_and_api(repo, tmp_path, monkeypat
             response = client.get("/api/v1/projects", headers={"Authorization": f"Bearer {TOKEN}"})
             assert response.json() == {"projects": [repo.name]}
 
-    monkeypatch.setattr("git_sync.cli.producer.uvicorn.run", run)
+    monkeypatch.setattr("remote_code_assistant.server.startup.uvicorn.run", run)
     result = runner.invoke(app, ["--config", str(config), "server", "--project", str(repo)])
     assert result.exit_code == 0, result.output
     assert captured["port"] == 9876
@@ -255,7 +255,7 @@ def test_server_can_select_host_runtime_without_copilot_token(repo, monkeypatch)
         return HostRuntime(root, settings)
 
     monkeypatch.setattr("remote_code_assistant.server.cli.create_runtime", runtime)
-    monkeypatch.setattr("git_sync.cli.producer.uvicorn.run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("remote_code_assistant.server.startup.uvicorn.run", lambda *args, **kwargs: None)
     result = runner.invoke(app, [
         "server", "--project", str(repo), "--copilot-runtime", "host",
         "--copilot-executable", "custom-copilot",

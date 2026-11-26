@@ -10,12 +10,12 @@ from conftest import TOKEN, make_service
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from git_sync.domain.exceptions import ConfigurationError
-from remote_code_assistant.cli import app
+from remote_code_assistant.cli.main import app
 from remote_code_assistant.client.commands import default_registry
-from remote_code_assistant.client.connection import ServerClient
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import ClientMetadata
 from remote_code_assistant.server.agents import CodingAgent, CopilotAgent
 from remote_code_assistant.server.api import create_app
@@ -278,7 +278,7 @@ def test_scriptable_copilot_dry_run_preserves_prompt(repo, monkeypatch):
     service = make_service(repo)
     agent = FakeAgent(repo)
     manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
-    with ServerClient(
+    with HttpClient(
         "http://testserver", TOKEN, metadata=ClientMetadata(project=repo.name),
         http_client=TestClient(create_app(service, TOKEN, jobs=manager)),
     ) as connection:
@@ -286,7 +286,7 @@ def test_scriptable_copilot_dry_run_preserves_prompt(repo, monkeypatch):
         def fake_context(settings):
             yield CommandContext(connection, repo, default_registry())
 
-        monkeypatch.setattr("remote_code_assistant.cli.open_context", fake_context)
+        monkeypatch.setattr("remote_code_assistant.cli.main.open_context", fake_context)
         result = CliRunner().invoke(app, [
             "copilot", "--prompt", 'Quoted "task"\nsecond line', "--project", repo.name, "--dry-run",
         ])

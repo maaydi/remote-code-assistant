@@ -2,10 +2,9 @@ import pytest
 from conftest import TOKEN
 from typer.testing import CliRunner
 
-from git_sync.config.settings import update_config_file
-from git_sync.domain.exceptions import ConfigurationError
-from remote_code_assistant.cli import app
+from remote_code_assistant.cli.main import app
 from remote_code_assistant.config import load_settings
+from remote_code_assistant.domain.exceptions import ConfigurationError
 
 runner = CliRunner()
 
@@ -16,7 +15,7 @@ def test_init_round_trip_and_masked_configuration(tmp_path):
     path = tmp_path / "remote-code-assistant.toml"
     settings = load_settings(path, env={})
     assert settings.token == TOKEN
-    assert settings.client.producer_url is None
+    assert settings.client.server_url is None
     assert "[server]" in path.read_text()
     assert "[client]" in path.read_text()
     shown = runner.invoke(app, ["config"])
@@ -35,9 +34,9 @@ def test_new_environment_overrides_legacy_and_cli_overrides_both(tmp_path):
         "RCA_CLIENT_SERVER_URL": "http://new",
     }
     settings = load_settings(path, env=env)
-    assert settings.token == TOKEN and settings.client.producer_url == "http://new"
+    assert settings.token == TOKEN and settings.client.server_url == "http://new"
     settings = load_settings(path, {"client": {"server_url": "http://cli"}}, env)
-    assert settings.client.producer_url == "http://cli"
+    assert settings.client.server_url == "http://cli"
 
 
 def test_host_runtime_configuration_is_opt_in_and_supports_overrides(tmp_path):
@@ -55,10 +54,10 @@ def test_host_runtime_configuration_is_opt_in_and_supports_overrides(tmp_path):
 
 def test_legacy_configuration_is_discovered_without_rewriting(tmp_path):
     path = tmp_path / "git-sync.toml"
-    update_config_file(path, {"consumer": {"producer_url": "http://legacy"}, "security": {"token": TOKEN}})
+    path.write_text(f'[consumer]\nproducer_url = "http://legacy"\n[security]\ntoken = "{TOKEN}"\n')
     before = path.read_bytes()
     settings = load_settings(env={})
-    assert settings.client.producer_url == "http://legacy" and settings.token == TOKEN
+    assert settings.client.server_url == "http://legacy" and settings.token == TOKEN
     assert path.read_bytes() == before
 
 

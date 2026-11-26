@@ -2,10 +2,9 @@ import pytest
 from conftest import TOKEN, git, make_service, write
 from fastapi.testclient import TestClient
 
-from git_sync.consumer.client import ProducerClient
-from git_sync.domain.exceptions import AuthenticationError
 from remote_code_assistant import __version__
-from remote_code_assistant.client.connection import ServerClient
+from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.domain.exceptions import AuthenticationError
 from remote_code_assistant.models import ClientMetadata
 from remote_code_assistant.server.api import create_app
 
@@ -47,7 +46,7 @@ def test_client_project_metadata_is_sent_and_isolated_between_sessions(repo):
     write(repo, "new.txt", "hello")
     first = ClientMetadata(project=repo.name)
     second = ClientMetadata()
-    with ServerClient("http://testserver", TOKEN, metadata=first, http_client=TestClient(app)) as client:
+    with HttpClient("http://testserver", TOKEN, metadata=first, http_client=TestClient(app)) as client:
         assert client.status().files[0].path == "new.txt"
         snapshot = client.create_change_set()
         assert client.get_change_set(snapshot.change_id) == snapshot
@@ -58,13 +57,13 @@ def test_client_project_metadata_is_sent_and_isolated_between_sessions(repo):
 
 def test_legacy_client_can_still_sync_from_rca_server(repo):
     write(repo, "new.txt", "hello")
-    with ProducerClient("http://testserver", TOKEN, http_client=TestClient(create_app(make_service(repo), TOKEN))) as client:
+    with HttpClient("http://testserver", TOKEN, http_client=TestClient(create_app(make_service(repo), TOKEN))) as client:
         assert client.status().repository.name == repo.name
         assert client.create_change_set().files[0].path == "new.txt"
 
 
 def test_rca_authentication_errors_use_new_token_environment_name(repo):
-    with ServerClient(
+    with HttpClient(
         "http://testserver", "wrong-token", metadata=ClientMetadata(),
         http_client=TestClient(create_app(make_service(repo), TOKEN)),
     ) as client:

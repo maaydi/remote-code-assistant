@@ -4,9 +4,9 @@ import hashlib
 import pytest
 from pydantic import ValidationError
 
-from git_sync.domain.enums import FileOperation
-from git_sync.domain.exceptions import ChecksumMismatchError
-from git_sync.domain.models import FileChange
+from remote_code_assistant.domain.enums import FileOperation
+from remote_code_assistant.domain.exceptions import ChecksumMismatchError
+from remote_code_assistant.domain.models import FileChange
 
 
 def _change(data: bytes, **overrides) -> FileChange:

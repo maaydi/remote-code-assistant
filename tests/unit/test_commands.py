@@ -2,13 +2,13 @@ import pytest
 from conftest import TOKEN, make_service
 from fastapi.testclient import TestClient
 
-from git_sync.domain.exceptions import ConfigurationError, ProducerUnavailableError
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.commands.base import Command
-from remote_code_assistant.client.connection import ServerClient
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.client.shell import open_context
 from remote_code_assistant.config import Settings
+from remote_code_assistant.domain.exceptions import ConfigurationError, ServerUnavailableError
 from remote_code_assistant.models import ClientMetadata, JobLogs, JobResponse, ProjectsResponse
 from remote_code_assistant.server.api import create_app
 
@@ -16,7 +16,7 @@ from remote_code_assistant.server.api import create_app
 @pytest.fixture
 def context(repo):
     app = create_app(make_service(repo), TOKEN)
-    with ServerClient(
+    with HttpClient(
         "http://testserver", TOKEN, metadata=ClientMetadata(), http_client=TestClient(app),
     ) as connection:
         yield CommandContext(connection, repo, default_registry())
@@ -81,7 +81,7 @@ def test_registry_calls_disable_hook_instead_of_execute(context):
 
 @pytest.mark.parametrize("projects", [[], ["first", "second"]])
 def test_connection_rejects_servers_without_exactly_one_project(context, monkeypatch, projects):
-    monkeypatch.setattr("remote_code_assistant.client.shell.ServerClient", lambda *args, **kwargs: context.connection)
+    monkeypatch.setattr("remote_code_assistant.client.shell.HttpClient", lambda *args, **kwargs: context.connection)
     monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=projects))
     settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
     with pytest.raises(ConfigurationError, match="exactly one project"):
@@ -91,7 +91,7 @@ def test_connection_rejects_servers_without_exactly_one_project(context, monkeyp
 
 
 def test_connection_automatically_selects_project_name_with_spaces(context, monkeypatch):
-    monkeypatch.setattr("remote_code_assistant.client.shell.ServerClient", lambda *args, **kwargs: context.connection)
+    monkeypatch.setattr("remote_code_assistant.client.shell.HttpClient", lambda *args, **kwargs: context.connection)
     monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=["my app"]))
     settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
     with open_context(settings) as opened:
@@ -123,7 +123,7 @@ def test_job_reconnects_without_replaying_received_logs(context, repo, monkeypat
         if len(offsets) == 1:
             return JobLogs(lines=["first\n"], next_offset=1, status="running")
         if len(offsets) == 2:
-            raise ProducerUnavailableError("offline")
+            raise ServerUnavailableError("offline")
         return JobLogs(lines=["second\n"], next_offset=2, status="completed")
 
     monkeypatch.setattr(context.connection, "job_logs", logs)

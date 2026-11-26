@@ -5,9 +5,9 @@ import sys
 import pytest
 from conftest import can_symlink, commit_all, git, write
 
-from git_sync.domain.enums import FileOperation
-from git_sync.domain.exceptions import ChangeSetTooLargeError, ConcurrentModificationError
-from git_sync.producer.snapshot import SnapshotBuilder
+from remote_code_assistant.domain.enums import FileOperation
+from remote_code_assistant.domain.exceptions import ChangeSetTooLargeError, ConcurrentModificationError
+from remote_code_assistant.sync.snapshot import SnapshotBuilder
 
 
 def _by_path(change_set):

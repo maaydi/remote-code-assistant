@@ -2,8 +2,8 @@ import pytest
 from conftest import TOKEN, make_service, write
 from fastapi.testclient import TestClient
 
-from git_sync.domain.exceptions import ConcurrentModificationError
-from git_sync.producer.server import create_app
+from remote_code_assistant.domain.exceptions import ConcurrentModificationError
+from remote_code_assistant.server.sync_app import create_sync_app
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -11,7 +11,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 @pytest.fixture
 def api(repo):
     service = make_service(repo)
-    with TestClient(create_app(service, TOKEN, max_request_bytes=1024)) as client:
+    with TestClient(create_sync_app(service, TOKEN, max_request_bytes=1024)) as client:
         client.service = service
         yield client
 

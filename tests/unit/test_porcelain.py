@@ -1,6 +1,6 @@
 import pytest
 
-from git_sync.producer.git_inspector import parse_porcelain_v1_z
+from remote_code_assistant.sync.inspector import parse_porcelain_v1_z
 
 
 def test_parses_all_entry_kinds_without_whitespace_splitting():

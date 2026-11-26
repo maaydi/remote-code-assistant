@@ -3,14 +3,9 @@ from pathlib import Path
 
 import pytest
 
-import git_sync
 import remote_code_assistant
 
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
-
-
-def test_every_module_reports_the_same_version():
-    assert git_sync.__version__ == remote_code_assistant.__version__
 
 
 @pytest.mark.skipif(not PYPROJECT.is_file(), reason="running outside a source checkout")

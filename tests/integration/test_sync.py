@@ -8,20 +8,20 @@ import socket
 import pytest
 from conftest import can_symlink, git, tree_snapshot, write
 
-from git_sync.consumer.client import ProducerClient
-from git_sync.consumer.file_applier import FileApplier
-from git_sync.consumer.service import ConsumerService
-from git_sync.domain.enums import ConflictStrategy, FileOperation
-from git_sync.domain.exceptions import (
+from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.domain.enums import ConflictStrategy, FileOperation
+from remote_code_assistant.domain.exceptions import (
     ApplyError,
     AuthenticationError,
     ChecksumMismatchError,
     ConflictError,
     PathValidationError,
-    ProducerUnavailableError,
+    ServerUnavailableError,
     SymlinkTraversalError,
 )
-from git_sync.domain.models import ChangeSet, FileChange
+from remote_code_assistant.domain.models import ChangeSet, FileChange
+from remote_code_assistant.sync.applier import FileApplier
+from remote_code_assistant.sync.service import PullService
 
 
 def _make_typical_changes(producer):
@@ -35,7 +35,7 @@ def _make_typical_changes(producer):
 
 
 def _sync(consumer, client, strategy=ConflictStrategy.ABORT):
-    service = ConsumerService(consumer, client)
+    service = PullService(consumer, client)
     plan = service.prepare(service.fetch())
     return service.apply(plan, strategy)
 
@@ -95,7 +95,7 @@ def test_conflict_kinds(repo_pair, client_factory):
     write(consumer, "docs/guide.txt", "local guide\n")  # modified locally, deleted remotely
     write(consumer, "new.txt", "local new\n")  # created on both sides differently
 
-    service = ConsumerService(consumer, client_factory(producer))
+    service = PullService(consumer, client_factory(producer))
     plan = service.prepare(service.fetch())
     reasons = {c.path: c.reason for c in plan.conflicts}
     assert "deleted locally" in reasons["README.md"]
@@ -193,7 +193,7 @@ def _change_set(*files):
 def test_path_traversal_is_rejected_before_any_write(repo_pair, path):
     _, consumer = repo_pair
     before = tree_snapshot(consumer)
-    service = ConsumerService(consumer, _FakeClient(_change_set(_crafted("ok.txt"), _crafted(path))))
+    service = PullService(consumer, _FakeClient(_change_set(_crafted("ok.txt"), _crafted(path))))
     with pytest.raises(PathValidationError):
         service.prepare(service.fetch())
     assert tree_snapshot(consumer) == before
@@ -204,7 +204,7 @@ def test_checksum_mismatch_is_rejected_before_any_write(repo_pair):
     _, consumer = repo_pair
     good = _crafted("ok.txt")
     bad = _crafted("bad.txt").model_copy(update={"content": base64.b64encode(b"tampered").decode()})
-    service = ConsumerService(consumer, _FakeClient(_change_set(good, bad)))
+    service = PullService(consumer, _FakeClient(_change_set(good, bad)))
     with pytest.raises(ChecksumMismatchError):
         service.prepare(service.fetch())
     assert not (consumer / "ok.txt").exists()
@@ -213,7 +213,7 @@ def test_checksum_mismatch_is_rejected_before_any_write(repo_pair):
 def test_malicious_symlink_entry_is_rejected(repo_pair):
     _, consumer = repo_pair
     link = _crafted("innocent", data=b"../../../../etc", mode="120000")
-    service = ConsumerService(consumer, _FakeClient(_change_set(link)))
+    service = PullService(consumer, _FakeClient(_change_set(link)))
     with pytest.raises(SymlinkTraversalError):
         service.prepare(service.fetch())
 
@@ -225,7 +225,7 @@ def test_local_symlink_cannot_redirect_writes(repo_pair, tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     os.symlink(outside, consumer / "linkdir", target_is_directory=True)
-    service = ConsumerService(consumer, _FakeClient(_change_set(_crafted("linkdir/evil.txt"))))
+    service = PullService(consumer, _FakeClient(_change_set(_crafted("linkdir/evil.txt"))))
     with pytest.raises(SymlinkTraversalError):
         service.prepare(service.fetch())
     assert list(outside.iterdir()) == []
@@ -276,6 +276,6 @@ def test_producer_unavailable():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    with ProducerClient(f"http://127.0.0.1:{port}", "t", timeout=2) as client:
-        with pytest.raises(ProducerUnavailableError):
+    with HttpClient(f"http://127.0.0.1:{port}", "t", timeout=2) as client:
+        with pytest.raises(ServerUnavailableError):
             client.health()
