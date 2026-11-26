@@ -41,8 +41,8 @@ dev = [
 ]
 
 [project.scripts]
-remote-code-assistant = "remote_code_assistant.cli:run"
-rca = "remote_code_assistant.cli:run"
+remote-code-assistant = "remote_code_assistant.cli.main:run"
+rca = "remote_code_assistant.cli.main:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -52,7 +52,7 @@ testpaths = ["tests"]
 addopts = "-ra"
 
 [tool.coverage.run]
-source = ["remote_code_assistant", "git_sync"]
+source = ["remote_code_assistant"]
 branch = true
 
 [tool.ruff]
@@ -65,7 +65,7 @@ select = ["E", "F", "I", "B", "UP"]
 ignore = ["E501", "B008"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["remote_code_assistant", "git_sync"]
+known-first-party = ["remote_code_assistant"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -77,12 +77,11 @@ warn_unused_ignores = true
 # New modules must not be added to this list.
 [[tool.mypy.overrides]]
 module = [
-    "git_sync.consumer.file_applier",
-    "git_sync.producer.server",
-    "git_sync.producer.snapshot",
+    "remote_code_assistant.server.sync_app",
+    "remote_code_assistant.sync.applier",
+    "remote_code_assistant.sync.snapshot",
     "remote_code_assistant.client.commands.git_commit",
     "remote_code_assistant.client.shell",
-    "remote_code_assistant.config",
     "remote_code_assistant.server.jobs",
     "remote_code_assistant.server.runtime",
 ]

@@ -199,9 +199,12 @@ environment > configuration > defaults. Supported variables include `RCA_TOKEN`,
 `RCA_CLIENT_PROJECT`, and section/key names such as `RCA_CLIENT_TIMEOUT`.
 
 Discovery checks `--config`, `RCA_CONFIG`, the local RCA file, then the user RCA
-file. If none is found, legacy configuration discovery is used. Legacy
-`[producer]` / `[consumer]` sections and environment variables remain readable
-without rewriting them. Do not mix old and new names for one section.
+file. If none is found, the legacy locations are used (`GIT_SYNC_CONFIG`,
+`./git-sync.toml`, the user `git-sync/config.toml`). Legacy `[producer]` /
+`[consumer]` sections, the `producer_url` key and `GIT_SYNC_*` environment variables
+remain readable without rewriting them, but each one that is used prints a
+deprecation warning naming its replacement; support ends in 4.0. Do not mix old
+and new names for one section.
 
 ## Remote Copilot
 
@@ -357,7 +360,8 @@ stop the corresponding `rca-<job-id>` container manually.
 
 There is no continuous/background synchronization. `/fetch` never modifies the
 local Git index or HEAD; only `/commit` writes to the server repository's index
-and history. Backups remain under the internal `.git/git-sync/backups` directory.
+and history. Backups are written to `.git/rca/backups` (releases before 3.0 used
+`.git/git-sync/backups`; backups already there are left untouched).
 Different local and remote HEAD commits produce a warning; conflicts are still
 evaluated per file.
 
@@ -434,7 +438,9 @@ python -m pytest
 
 - `src/remote_code_assistant/client/`: HTTP connection, session metadata, REPL, commands.
 - `src/remote_code_assistant/server/`: server CLI and single-project API.
-- `src/git_sync/`: internal synchronization engine, shared configuration and safety helpers.
+- `src/remote_code_assistant/sync/`, `git/`, `domain/`, `security/`: the synchronization engine
+  (snapshots, conflict detection, transactional apply), the Git wrapper, shared models and safety helpers.
+- `src/remote_code_assistant/config/`: configuration models, loading and legacy-name compatibility.
 - `tests/`: unit, integration, and real-server CLI tests using temporary repositories.
 
 Symlink tests skip automatically when the OS does not permit symlink creation.
