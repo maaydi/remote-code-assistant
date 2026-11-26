@@ -1,7 +1,5 @@
 """Bearer-token authentication for the producer API."""
 
-from __future__ import annotations
-
 import hmac
 import logging
 import secrets
@@ -26,7 +24,11 @@ def tokens_match(expected: str, provided: str | None) -> bool:
 
 
 class TokenAuthenticator:
-    """FastAPI dependency validating ``Authorization: Bearer <token>``."""
+    """FastAPI dependency validating ``Authorization: Bearer <token>``.
+
+    This module deliberately avoids ``from __future__ import annotations``: older FastAPI releases
+    cannot resolve string annotations on a callable instance's ``__call__``.
+    """
 
     def __init__(self, token: str) -> None:
         if len(token) < MIN_TOKEN_LENGTH:

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from git_sync import gitcmd
-from git_sync.domain.enums import MODE_SYMLINK, FileOperation
+from git_sync.domain.enums import FileOperation
 from git_sync.domain.models import FileChange
 
 IS_WINDOWS = os.name == "nt"

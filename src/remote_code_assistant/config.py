@@ -112,7 +112,7 @@ def load_settings(
         "server": legacy.ProducerSettings, "client": ClientSettings,
         "security": legacy.SecuritySettings, "copilot": CopilotSettings,
     }
-    for section, model in models.items():
+    for section in models:
         if section in data and not isinstance(data[section], dict):
             raise ConfigurationError(f"[{section}] must be a configuration table")
         values = data.setdefault(section, {})

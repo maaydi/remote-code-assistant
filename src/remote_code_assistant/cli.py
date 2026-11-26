@@ -7,6 +7,7 @@ from shlex import join, quote
 from typing import Annotated
 
 import typer
+
 from git_sync import gitcmd
 from git_sync.cli.common import handle_errors, mask_secret
 from git_sync.config.settings import render_toml

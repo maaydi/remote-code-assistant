@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
+
+from git_sync.domain.exceptions import ConfigurationError, GitCommandError
 from git_sync.producer.server import create_app as create_sync_app
 from git_sync.producer.service import ProducerService
 from git_sync.security.authentication import TokenAuthenticator
-from git_sync.domain.exceptions import ConfigurationError, GitCommandError
 from remote_code_assistant import __version__
 from remote_code_assistant.models import (
-    AgentRequest, CommitRequest, CommitResponse, JobLogs, JobResponse, JobsResponse, ProjectsResponse,
+    AgentRequest,
+    CommitRequest,
+    CommitResponse,
+    JobLogs,
+    JobResponse,
+    JobsResponse,
+    ProjectsResponse,
 )
 from remote_code_assistant.server.commit import CommitService
 from remote_code_assistant.server.jobs import JobManager
@@ -26,16 +36,23 @@ def create_app(
         if project is not None and project != name:
             raise HTTPException(status_code=404, detail=f"unknown project: {project}")
 
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if jobs is not None:
+                # Blocks while waiting for running agents; keep it off the event loop.
+                await run_in_threadpool(jobs.shutdown)
+
     app = create_sync_app(
         service, token, max_request_bytes=max_request_bytes,
         project_dependency=select_project,
         service_name="remote-code-assistant-server",
         version=__version__,
+        lifespan=lifespan,
     )
     app.title = "Remote Code Assistant Server"
-
-    if jobs is not None:
-        app.add_event_handler("shutdown", jobs.shutdown)
 
     @app.get("/api/v1/projects", response_model=ProjectsResponse, dependencies=[Depends(TokenAuthenticator(token))])
     def projects() -> ProjectsResponse:

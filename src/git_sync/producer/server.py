@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -96,10 +97,12 @@ def create_app(
     project_dependency: Callable[..., None] | None = None,
     service_name: str = "git-sync-producer",
     version: str = __version__,
+    lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="git-sync producer",
         version=version,
+        lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,  # do not advertise the API surface to unauthenticated clients

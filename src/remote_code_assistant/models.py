@@ -1,7 +1,6 @@
 """Metadata exchanged between the client and the single-project server."""
 
 from dataclasses import dataclass
-
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field

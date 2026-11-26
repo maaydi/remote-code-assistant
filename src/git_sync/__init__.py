@@ -1,3 +1,5 @@
-"""git-sync: transfer uncommitted Git working-tree changes between machines."""
+"""Internal synchronization engine of Remote Code Assistant."""
 
-__version__ = "1.0.0"
+from remote_code_assistant import __version__
+
+__all__ = ["__version__"]

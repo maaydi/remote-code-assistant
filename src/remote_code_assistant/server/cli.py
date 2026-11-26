@@ -12,8 +12,8 @@ from git_sync.cli.common import handle_errors, warn
 from git_sync.cli.producer import serve
 from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.config import load_settings
-from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.agents import CopilotAgent
+from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.jobs import JobManager
 from remote_code_assistant.server.runtime import create_runtime
 

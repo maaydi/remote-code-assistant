@@ -8,7 +8,13 @@ import httpx
 
 from git_sync.consumer.client import M, ProducerClient
 from remote_code_assistant.models import (
-    AgentRequest, ClientMetadata, CommitRequest, CommitResponse, JobLogs, JobResponse, JobsResponse,
+    AgentRequest,
+    ClientMetadata,
+    CommitRequest,
+    CommitResponse,
+    JobLogs,
+    JobResponse,
+    JobsResponse,
     ProjectsResponse,
 )
 

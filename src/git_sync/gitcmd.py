@@ -132,5 +132,5 @@ def hash_worktree_files(root: Path, rel_paths: list[str]) -> dict[str, str]:
         oids = run_git(root, "hash-object", "--stdin-paths", input=payload).decode().split()
         if len(oids) != len(batch):
             raise GitCommandError(["hash-object", "--stdin-paths"], 0, "unexpected output length")
-        result.update(zip(batch, oids))
+        result.update(zip(batch, oids, strict=True))
     return result
