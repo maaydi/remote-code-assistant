@@ -1,7 +1,7 @@
 import pytest
+from conftest import TOKEN
 from typer.testing import CliRunner
 
-from conftest import TOKEN
 from git_sync.config.settings import update_config_file
 from git_sync.domain.exceptions import ConfigurationError
 from remote_code_assistant.cli import app

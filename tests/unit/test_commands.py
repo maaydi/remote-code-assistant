@@ -1,7 +1,7 @@
 import pytest
+from conftest import TOKEN, make_service
 from fastapi.testclient import TestClient
 
-from conftest import TOKEN, make_service
 from git_sync.domain.exceptions import ConfigurationError, ProducerUnavailableError
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.commands.base import Command

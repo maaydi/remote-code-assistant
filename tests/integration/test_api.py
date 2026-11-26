@@ -1,7 +1,7 @@
 import pytest
+from conftest import TOKEN, make_service, write
 from fastapi.testclient import TestClient
 
-from conftest import TOKEN, make_service, write
 from git_sync.domain.exceptions import ConcurrentModificationError
 from git_sync.producer.server import create_app
 

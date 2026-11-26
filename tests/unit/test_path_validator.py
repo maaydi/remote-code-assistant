@@ -2,8 +2,8 @@ import os
 from pathlib import Path
 
 import pytest
-
 from conftest import can_symlink
+
 from git_sync.domain.exceptions import PathValidationError, SymlinkTraversalError
 from git_sync.security.path_validator import safe_join, validate_relative_path, validate_symlink_target
 

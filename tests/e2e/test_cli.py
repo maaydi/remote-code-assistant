@@ -6,9 +6,9 @@ import time
 
 import pytest
 import uvicorn
+from conftest import TOKEN, make_service, tree_snapshot, write
 from typer.testing import CliRunner
 
-from conftest import TOKEN, make_service, tree_snapshot, write
 from git_sync.cli.main import app
 from git_sync.config.settings import load_settings, user_config_path
 from git_sync.producer.server import create_app

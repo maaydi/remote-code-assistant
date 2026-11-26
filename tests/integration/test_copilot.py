@@ -1,21 +1,21 @@
 import os
 import subprocess
 import sys
-import time
 import threading
+import time
 from contextlib import contextmanager
 
 import pytest
+from conftest import TOKEN, make_service
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from conftest import TOKEN, make_service
 from git_sync.domain.exceptions import ConfigurationError
-from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.cli import app
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.connection import ServerClient
 from remote_code_assistant.client.context import CommandContext
+from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.models import ClientMetadata
 from remote_code_assistant.server.agents import CodingAgent, CopilotAgent
 from remote_code_assistant.server.api import create_app

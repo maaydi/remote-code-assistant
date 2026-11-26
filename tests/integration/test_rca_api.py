@@ -1,9 +1,10 @@
 import pytest
+from conftest import TOKEN, git, make_service, write
 from fastapi.testclient import TestClient
 
-from conftest import TOKEN, git, make_service, write
 from git_sync.consumer.client import ProducerClient
 from git_sync.domain.exceptions import AuthenticationError
+from remote_code_assistant import __version__
 from remote_code_assistant.client.connection import ServerClient
 from remote_code_assistant.models import ClientMetadata
 from remote_code_assistant.server.api import create_app
@@ -18,7 +19,7 @@ def test_project_discovery_requires_auth_and_never_exposes_paths(repo):
         assert response.json() == {"projects": [repo.name]}
         health = api.get("/health").json()
         assert health["service"] == "remote-code-assistant-server"
-        assert health["version"] == "2.0.0"
+        assert health["version"] == __version__
         assert "repository" not in health
 
 
@@ -123,3 +124,18 @@ def test_commit_is_rejected_while_copilot_job_is_running(repo):
         assert "Copilot job is running" in response.json()["detail"]
         jobs.jobs["running"].response.status = "completed"
         assert api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo)).status_code == 200
+
+
+def test_job_manager_is_shut_down_when_the_server_stops(repo):
+    class RecordingJobs:
+        def __init__(self):
+            self.shutdowns = 0
+
+        def shutdown(self):
+            self.shutdowns += 1
+
+    jobs = RecordingJobs()
+    with TestClient(create_app(make_service(repo), TOKEN, jobs=jobs)) as api:
+        assert api.get("/health").status_code == 200
+        assert jobs.shutdowns == 0
+    assert jobs.shutdowns == 1

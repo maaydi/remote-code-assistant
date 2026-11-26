@@ -4,10 +4,11 @@ import time
 
 import pytest
 import uvicorn
+from conftest import TOKEN, git, make_service, tree_snapshot, write
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from conftest import TOKEN, git, make_service, tree_snapshot, write
+from remote_code_assistant import __version__
 from remote_code_assistant.cli import app
 from remote_code_assistant.config import load_settings
 from remote_code_assistant.server.api import create_app
@@ -234,7 +235,7 @@ def test_server_command_uses_new_configuration_and_api(repo, tmp_path, monkeypat
 
 def test_version_and_missing_connection_configuration():
     version = runner.invoke(app, ["--version"])
-    assert version.exit_code == 0 and "remote-code-assistant 2.0.0" in version.output
+    assert version.exit_code == 0 and f"remote-code-assistant {__version__}" in version.output
     missing = runner.invoke(app)
     assert missing.exit_code == 2 and "server URL is not configured" in missing.output
 

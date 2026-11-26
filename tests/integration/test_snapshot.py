@@ -3,8 +3,8 @@ import os
 import sys
 
 import pytest
-
 from conftest import can_symlink, commit_all, git, write
+
 from git_sync.domain.enums import FileOperation
 from git_sync.domain.exceptions import ChangeSetTooLargeError, ConcurrentModificationError
 from git_sync.producer.snapshot import SnapshotBuilder

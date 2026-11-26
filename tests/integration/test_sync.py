@@ -6,8 +6,8 @@ import os
 import socket
 
 import pytest
-
 from conftest import can_symlink, git, tree_snapshot, write
+
 from git_sync.consumer.client import ProducerClient
 from git_sync.consumer.file_applier import FileApplier
 from git_sync.consumer.service import ConsumerService
