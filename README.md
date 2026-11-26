@@ -1,6 +1,5 @@
 # Remote Code Assistant
 
-![version](https://img.shields.io/badge/version-3.0.0-blue)
 ![python](https://img.shields.io/badge/python-%E2%89%A53.11-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
@@ -296,8 +295,10 @@ rca server --project C:\dev\my-app
 
 For Linux use `export RCA_COPILOT_ENABLED=true` and
 `export COPILOT_GITHUB_TOKEN='<copilot-token>'`. Keep server configuration and
-TLS files outside the project. See `install-copilot.md` for prerequisites and
-authentication. A GitHub Copilot subscription is required.
+TLS files outside the project. A GitHub Copilot subscription is required. See GitHub's
+[installation](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
+and [authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
+guides for Copilot CLI.
 
 From the client, try `/copilot --prompt "Inspect the project" --dry-run` first.
 The dry run verifies CLI capabilities but does not execute the prompt or need a

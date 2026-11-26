@@ -6,3 +6,8 @@ dist/
 .pytest_cache/
 git-sync.toml
 remote-code-assistant.toml
+
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
