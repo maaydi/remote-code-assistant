@@ -19,6 +19,25 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
   annotations). All floors are verified in CI against `ci/constraints-min.txt`.
 
 ### Added
+- **Diagnostics.** `/doctor` (and `rca doctor [--json]`) runs ordered checks and prints a fix for each problem:
+  server reachable, token accepted, transport security (plain HTTP to a non-loopback host and `--insecure` are
+  warnings), client/server version compatibility, local Git working tree, local `git`, the server's agent
+  (enabled, ready, version, runtime, missing CLI options) and the remote working tree. Checks that cannot run
+  (for example the token check when the server is down) are shown as skipped. Exit code `0` unless a check failed
+  (warnings are fine), `1` otherwise; with `--json` stdout carries only the report.
+  Backups left by a 2.x pull in `.git/git-sync/backups` are mentioned when present.
+- `/info` (and `rca info`): connection and TLS state, client/server/API versions, when the server started, project,
+  local path, whether the agent is ready, and the server's limits. The shell banner now has an `Agent` line and a
+  `/doctor` hint.
+- `GET /api/v1/capabilities` (authenticated, additive): server and API version, project name, default agent, per-agent
+  `{name, enabled, available, version, runtime, missing_flags, reason}`, limits, whether TLS is in use, and the server's
+  start time. No paths and no secrets. The agent probe is cached for 30 seconds; `?refresh=true` bypasses the cache.
+- `POST /api/v1/agents/{agent}/execute`: one route for every agent (`/agents/copilot/execute` is its `copilot` case);
+  an unknown agent is `404`. `/run` without `--agent` uses the `default_agent` the server reports.
+- `POST /api/v1/checkpoint`, the new name of `POST /api/v1/commit`. The client uses it; the old path keeps answering
+  for all of 3.x and now sends a `Deprecation: true` header (and a `Link` to its successor). Removed in 4.0.
+- `docs/agents.md`: how agents, runtimes and the job manager fit together, and why the agent interface is redesigned
+  in 3.5 rather than now.
 - `LICENSE` (MIT), `SECURITY.md`, this changelog.
 - Continuous integration: lint and type checks, test matrix on Windows and Linux (Python 3.11–3.13), a run
   against the minimum supported dependency versions, and a wheel build/install smoke test.
@@ -57,6 +76,14 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
 - Additive API fields on jobs: `agent`, `created_at`, `finished_at` (older clients ignore them). All routes are unchanged.
 - One option parser for all slash commands: unknown, repeated and valueless options are rejected consistently, and
   `--` lets a task start with a dash.
+
+### Known limitations
+- Job history, idempotency keys and logs are kept in memory: they are cleared when the server restarts, and
+  `/info`, `/jobs` and `/doctor` say so (the server's start time is shown). Persistence is planned for 3.3.
+- One agent (Copilot) and one project per server. `/capabilities` already reports agents as a list so that
+  adding agents later is not a breaking change (3.5); projects follow in 3.4.
+- `/status` lists changes by operation and presence in your tree; grouping them as staged / unstaged / untracked needs
+  an additive field the server does not send yet.
 
 ### Deprecated (removed in 4.0)
 - `/fetch`, `/copilot`, `/job`, `/cd` and the CLI subcommands `rca fetch`, `rca copilot`, `rca job`. They still work,
