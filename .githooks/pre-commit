@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Pre-commit: run the Ubuntu CI locally in Docker; a failure aborts the commit.
+# Bypass in an emergency with:  git commit --no-verify
+# Narrow the jobs with:         RCA_PRECOMMIT_JOBS="lint test"   (default: all)
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+if ! docker info >/dev/null 2>&1; then
+  echo "pre-commit: Docker is not running - cannot run local CI. Start Docker, or commit with --no-verify." >&2
+  exit 1
+fi
+
+echo "pre-commit: running local CI (ci/run-local.sh) ..."
+# shellcheck disable=SC2086
+if bash ci/run-local.sh ${RCA_PRECOMMIT_JOBS:-all}; then
+  echo "pre-commit: local CI passed."
+else
+  echo >&2
+  echo "pre-commit: local CI FAILED - commit aborted. Fix the failures above (or use --no-verify)." >&2
+  exit 1
+fi
