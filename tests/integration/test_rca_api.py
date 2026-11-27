@@ -86,7 +86,7 @@ def test_commit_rejects_changes_that_differ_from_the_fetched_snapshot(repo):
         write(repo, "a.txt", "changed after fetch")
         response = api.post("/api/v1/commit", headers=AUTH, json=body)
         assert response.status_code == 409
-        assert "run /fetch again" in response.json()["detail"]
+        assert "run /pull again" in response.json()["detail"]
         assert git(repo, "status", "--porcelain") == "?? a.txt\n"
 
 

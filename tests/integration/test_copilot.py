@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
-from conftest import TOKEN, make_service
+from conftest import TOKEN, FakeAgent, make_service
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -17,41 +17,12 @@ from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import ClientMetadata
-from remote_code_assistant.server.agents import CodingAgent, CopilotAgent
+from remote_code_assistant.server.agents import CopilotAgent
 from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.jobs import JobManager
 from remote_code_assistant.server.runtime import DockerRuntime, HostRuntime, create_runtime
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
-
-
-class FakeAgent(CodingAgent):
-    def __init__(self, repo, *, delay=0, code=0):
-        self.repo = repo
-        self.delay = delay
-        self.code = code
-        self.process = None
-        self.calls = 0
-
-    def prepare(self, prompt, model):
-        return "fake 1", [prompt]
-
-    def start(self, job_id, arguments, token, stop):
-        self.calls += 1
-        code = (
-            "import pathlib,sys,time; "
-            f"pathlib.Path({str(self.repo / 'new.txt')!r}).write_text('agent output'); "
-            f"print({token!r}, flush=True); time.sleep({self.delay}); sys.exit({self.code})"
-        )
-        self.process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
-        return self.process
-
-    def cancel(self, job_id):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-
-    def finish(self, job_id):
-        return []
 
 
 class FakeHostRuntime(HostRuntime):
@@ -110,6 +81,9 @@ def test_job_idempotency_output_redaction_and_snapshot(repo, exit_code, expected
         job = wait_job(api, job_id)
         assert job["status"] == expected
         assert job["exit_code"] == exit_code
+        # Additive fields (3.0): agent name and timings; the legacy route still serves them.
+        assert job["agent"] == "copilot"
+        assert job["created_at"] and job["finished_at"] and job["finished_at"] >= job["created_at"]
         assert any(item["path"] == "new.txt" for item in job["changes"]["files"])
         snapshot = api.get(f"/api/v1/changes/{job['change_id']}", headers=AUTH)
         assert snapshot.status_code == 200
@@ -274,7 +248,7 @@ def test_host_windows_shell_wrappers_are_rejected(repo, monkeypatch):
         HostRuntime(repo, CopilotSettings(runtime="host")).inspect()
 
 
-def test_scriptable_copilot_dry_run_preserves_prompt(repo, monkeypatch):
+def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch):
     service = make_service(repo)
     agent = FakeAgent(repo)
     manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
@@ -288,7 +262,7 @@ def test_scriptable_copilot_dry_run_preserves_prompt(repo, monkeypatch):
 
         monkeypatch.setattr("remote_code_assistant.cli.main.open_context", fake_context)
         result = CliRunner().invoke(app, [
-            "copilot", "--prompt", 'Quoted "task"\nsecond line', "--project", repo.name, "--dry-run",
+            "run", "--prompt", 'Quoted "task"\nsecond line', "--dry-run",
         ])
         assert result.exit_code == 0, result.output
         assert "Dry run:" in result.output

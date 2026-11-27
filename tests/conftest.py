@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.server.agents import CodingAgent
 from remote_code_assistant.server.sync_app import create_sync_app
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
@@ -100,6 +102,35 @@ def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
         git(target, "config", "user.email", "test@example.com")
         git(target, "config", "user.name", "Test")
     return producer, consumer
+
+
+class FakeAgent(CodingAgent):
+    def __init__(self, repo, *, delay=0, code=0):
+        self.repo = repo
+        self.delay = delay
+        self.code = code
+        self.process = None
+        self.calls = 0
+
+    def prepare(self, prompt, model):
+        return "fake 1", [prompt]
+
+    def start(self, job_id, arguments, token, stop):
+        self.calls += 1
+        code = (
+            "import pathlib,sys,time; "
+            f"pathlib.Path({str(self.repo / 'new.txt')!r}).write_text('agent output'); "
+            f"print({token!r}, flush=True); time.sleep({self.delay}); sys.exit({self.code})"
+        )
+        self.process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+        return self.process
+
+    def cancel(self, job_id):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+
+    def finish(self, job_id):
+        return []
 
 
 def make_service(root: Path, **kwargs: int) -> SnapshotService:
