@@ -4,6 +4,7 @@ from typer.testing import CliRunner
 
 from remote_code_assistant.cli.main import app
 from remote_code_assistant.config import load_settings
+from remote_code_assistant.config.models import ClientSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 
 runner = CliRunner()
@@ -67,3 +68,11 @@ def test_invalid_configuration_reports_configuration_error(tmp_path, content):
     path.write_text(content)
     with pytest.raises(ConfigurationError):
         load_settings(path, env={})
+
+
+def test_client_verify_is_the_ca_bundle_when_given_else_the_flag(tmp_path):
+    bundle = tmp_path / "ca.pem"
+    assert ClientSettings().verify is True
+    assert ClientSettings(verify_tls=False).verify is False
+    assert ClientSettings(ca_cert=bundle).verify == str(bundle)
+    assert ClientSettings(ca_cert=bundle, verify_tls=False).verify == str(bundle)

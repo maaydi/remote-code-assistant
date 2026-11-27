@@ -1,3 +1,4 @@
+import json
 import re
 import socket
 import threading
@@ -470,3 +471,87 @@ def test_server_can_select_host_runtime_without_copilot_token(repo, monkeypatch)
     assert result.exit_code == 0, result.output
     assert captured == {"runtime": "host", "executable": "custom-copilot"}
     assert "host execution has no isolation" in result.output
+
+
+# ------------------------------------------------------------ diagnostics (WS4)
+def _closed_port_url():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+def test_shell_banner_names_the_agent_and_points_to_doctor(repo_pair):
+    with live_agent(repo_pair) as (_, local, url, _):
+        result = runner.invoke(app, _options(local, url), input="/exit\n")
+    assert result.exit_code == 0, result.output
+    assert re.search(r"Agent {4}copilot fake 1 \(docker\)\W+ready", result.output), result.output
+    assert "/help for commands, /doctor if something looks wrong." in result.output
+
+
+def test_shell_banner_says_when_the_agent_is_disabled(live_rca):
+    _, local, url = live_rca
+    result = runner.invoke(app, _options(local, url), input="/exit\n")
+    assert re.search(r"Agent {4}copilot\W+disabled on the server", result.output), result.output
+
+
+def test_slash_info_and_doctor_work_in_the_shell(repo_pair):
+    with live_agent(repo_pair) as (_, local, url, _):
+        result = runner.invoke(app, _options(local, url), input="/info\n/doctor\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "API v1" in result.output and "1000 jobs kept" in result.output
+    assert "Server reachable" in result.output and "copilot fake 1 (docker) is ready" in result.output
+
+
+def test_scriptable_info(repo_pair):
+    with live_agent(repo_pair) as (_, local, url, _):
+        result = runner.invoke(app, [*_options(local, url), "info"])
+    assert result.exit_code == 0, result.output
+    assert url in result.output and f"client {__version__}" in result.output and "ready" in result.output
+
+
+def test_doctor_json_on_a_healthy_setup_exits_0(repo_pair):
+    with live_agent(repo_pair) as (_, local, url, _):
+        result = runner.invoke(app, [*_options(local, url), "doctor", "--json"])
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is True
+    assert {check["id"]: check["status"] for check in document["checks"]} == {
+        "server": "ok", "token": "ok", "tls": "ok", "version": "ok", "local_repo": "ok", "git": "ok",
+        "agent": "ok", "remote_tree": "ok",
+    }
+    assert document["server"]["url"] == url and document["server"]["version"] == __version__
+
+
+def test_doctor_with_only_warnings_exits_0(live_rca):
+    _, local, url = live_rca  # the agent is disabled on this server: a warning, not a failure
+    result = runner.invoke(app, [*_options(local, url), "doctor"])
+    assert result.exit_code == 0, result.output
+    assert "disabled on the server" in result.output and "Fix:" in result.output
+
+
+def test_doctor_reports_an_unreachable_server_and_exits_1(repo_pair):
+    _, local = repo_pair
+    url = _closed_port_url()
+    result = runner.invoke(app, [*_options(local, url), "doctor"])
+    assert result.exit_code == 1, result.output
+    assert "Server reachable" in result.output and "cannot reach server" in result.output
+    assert "Fix: Is `rca server` running?" in result.output
+    as_json = runner.invoke(app, [*_options(local, url), "doctor", "--json"])
+    assert as_json.exit_code == 1
+    checks = {check["id"]: check["status"] for check in json.loads(as_json.stdout)["checks"]}
+    assert checks["server"] == "fail" and checks["token"] == checks["agent"] == "skip"
+    assert checks["git"] == checks["local_repo"] == "ok"
+
+
+def test_doctor_with_no_server_configured_is_a_finding_not_a_usage_error(repo_pair):
+    _, local = repo_pair
+    result = runner.invoke(app, ["--project", str(local), "doctor"])
+    assert result.exit_code == 1, result.output
+    assert "no server URL is configured" in result.output and "rca init --server-url" in result.output
+
+
+def test_doctor_names_a_wrong_token(live_rca):
+    _, local, url = live_rca
+    result = runner.invoke(app, ["--server", url, "--project", str(local), "--token", "wrong-token-0123456789", "doctor"])
+    assert result.exit_code == 1, result.output  # doctor's own contract: 0 or 1, never 3
+    assert "rejected the token" in result.output and "Use the same RCA_TOKEN on both machines" in result.output

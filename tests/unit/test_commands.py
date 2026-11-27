@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -5,6 +6,8 @@ import typer
 from conftest import TOKEN, make_service
 from fastapi.testclient import TestClient
 
+from remote_code_assistant import __version__
+from remote_code_assistant.cli import output
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.commands.registry import Alias, CommandRegistry
@@ -12,9 +15,18 @@ from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.client.shell import open_context
 from remote_code_assistant.config import Settings
-from remote_code_assistant.domain.exceptions import ConfigurationError, ServerUnavailableError
+from remote_code_assistant.domain.exceptions import ConfigurationError, ServerError, ServerUnavailableError
 from remote_code_assistant.domain.models import ChangeSummary, FileChangeSummary, RepositoryInfo
-from remote_code_assistant.models import ClientMetadata, JobLogs, JobResponse, JobsResponse, ProjectsResponse
+from remote_code_assistant.models import (
+    AgentCapability,
+    CapabilitiesResponse,
+    ClientMetadata,
+    JobLogs,
+    JobResponse,
+    JobsResponse,
+    LimitsInfo,
+    ProjectsResponse,
+)
 from remote_code_assistant.server.api import create_app
 
 JOB_ID = "a" * 32
@@ -444,3 +456,150 @@ def test_invalid_commands_fail_explicitly(context, line, message):
 
 def test_blank_line_is_ignored(context):
     run_line(context, "   ")
+
+
+# ------------------------------------------------------------- /info and /doctor
+def capabilities_response(*, default_agent="copilot", **agent):
+    return CapabilitiesResponse(
+        version=__version__, api_version="v1", project="my-app", default_agent=default_agent,
+        agents=[AgentCapability(**{
+            "name": "copilot", "enabled": True, "available": True, "version": "1.0.114", "runtime": "docker", **agent,
+        })],
+        limits=LimitsInfo(timeout=1800, max_timeout=3600, max_output_bytes=2097152, max_jobs=1000),
+        tls=False, started_at=datetime(2026, 11, 27, 10, 0, tzinfo=UTC),
+    )
+
+
+def old_server(session, monkeypatch):
+    def missing(*args, **kwargs):
+        raise ServerError("server returned HTTP 404: Not Found")
+
+    monkeypatch.setattr(session.connection, "capabilities", missing)
+
+
+def test_help_lists_info_and_doctor_under_session(context, capsys):
+    run_line(context, "/help")
+    out = capsys.readouterr().out
+    session_section = out[out.index("\nSession\n"):out.index("\nInspect\n")]
+    assert "  /info " in session_section and "  /doctor " in session_section
+    assert {"/info", "/doctor"} <= set(context.registry.visible_names())
+
+
+def test_info_shows_connection_versions_project_agent_and_limits(session, repo, capsys):
+    run_line(session, "/info")
+    out = capsys.readouterr().out
+    dot = output.separator()
+    assert "http://testserver   (HTTP - trusted network only)" in out
+    assert f"server {__version__}{dot}client {__version__}{dot}API v1" in out
+    assert f"{repo.name}  ->  {repo}" in out
+    assert f"copilot{dot}disabled on the server" in out  # the test server has no agent
+    assert "(job history is cleared when the server restarts)" in out
+    assert f"timeout 1800s (max 3600s){dot}output 2.0 MiB{dot}1000 jobs kept" in out
+
+
+def test_info_describes_a_ready_and_a_broken_agent(session, monkeypatch, capsys):
+    dot = output.separator()
+    for agent, expected in (
+        ({}, f"copilot 1.0.114 (docker){dot}ready"),
+        ({"available": False, "version": None, "reason": "Docker is not running"},
+         f"copilot (docker){dot}not ready: Docker is not running"),
+        ({"available": False, "missing_flags": ["--stream"], "reason": "lacks options"},
+         "missing options --stream"),
+    ):
+        monkeypatch.setattr(session.connection, "capabilities", lambda agent=agent: capabilities_response(**agent))
+        run_line(session, "/info")
+        assert expected in capsys.readouterr().out
+
+
+def test_info_copes_with_a_server_that_does_not_report_capabilities(session, monkeypatch, capsys):
+    old_server(session, monkeypatch)
+    run_line(session, "/info")
+    out = capsys.readouterr().out
+    assert "unknown (this server does not report its agents)" in out
+    assert "Limits" not in out and "Started" not in out
+    with pytest.raises(ConfigurationError, match="takes no arguments"):
+        run_line(session, "/info now")
+
+
+def test_doctor_prints_each_check_with_its_fix_and_a_summary(session, capsys):
+    run_line(session, "/doctor")  # warnings only (plain HTTP to a non-loopback name, agent disabled): no exit
+    out = capsys.readouterr().out
+    ok, warn = output.status_mark("ok"), output.status_mark("warn")
+    for title in ("Server reachable", "Token accepted", "Transport security", "Versions compatible",
+                  "Local Git working tree", "Local Git", "Agent", "Remote working tree"):
+        assert title in out
+    assert f"  {ok} Server reachable" in out and f"  {warn} Transport security" in out
+    assert out.count("Fix:") == 2
+    assert f"6 ok{output.separator()}2 warning(s)" in out
+    assert "Server started 2" in out and "job history is cleared when it restarts" in out
+
+
+def test_doctor_json_writes_only_the_document_to_stdout(session, capsys):
+    run_line(session, "/doctor --json")
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert document["ok"] is True and document["server"]["url"] == "http://testserver"
+    assert [check["id"] for check in document["checks"]][:3] == ["server", "token", "tls"]
+    assert captured.err == ""
+
+
+def test_doctor_exits_1_when_a_check_fails(session, tmp_path, capsys):
+    session.local_project = tmp_path  # not a Git clone
+    with pytest.raises(typer.Exit) as stopped:
+        run_line(session, "/doctor")
+    assert stopped.value.exit_code == 1
+    out = capsys.readouterr().out
+    assert f"{output.status_mark('fail')} Local Git working tree" in out
+    assert "Fix: cd into your local clone" in out and "1 failed" in out
+    with pytest.raises(typer.Exit):
+        run_line(session, "/doctor --json")  # the same exit code in JSON mode
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_doctor_rejects_unknown_options(session):
+    with pytest.raises(ConfigurationError, match="unknown option --bogus for /doctor"):
+        run_line(session, "/doctor --bogus")
+
+
+# ----------------------------------------------------------- /run default agent
+@pytest.fixture
+def started(session, repo, monkeypatch):
+    calls = []
+    monkeypatch.setattr(session.connection, "start_job", lambda agent, request: calls.append(agent) or finished_job(repo))
+    monkeypatch.setattr(session.connection, "job_logs", lambda job_id, offset: JobLogs(lines=[], next_offset=0, status="completed"))
+    monkeypatch.setattr(session.connection, "job", lambda job_id: finished_job(repo))
+    return calls
+
+
+def test_run_without_an_agent_uses_the_servers_default(session, started, monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        session.connection, "capabilities",
+        lambda: asked.append(1) or capabilities_response(default_agent="claude"),
+    )
+    run_line(session, '/run "one"')
+    run_line(session, '/run "two"')
+    assert started == ["claude", "claude"]
+    assert len(asked) == 1  # remembered for the session
+
+
+def test_run_with_an_explicit_agent_does_not_ask_the_server(session, started, monkeypatch):
+    no_network(session, monkeypatch)
+    run_line(session, '/run --agent other "task"')
+    assert started == ["other"]
+
+
+def test_run_falls_back_to_copilot_on_a_server_without_capabilities(session, started, monkeypatch):
+    old_server(session, monkeypatch)
+    run_line(session, '/run "task"')
+    assert started == ["copilot"]
+
+
+def test_run_stops_when_the_server_cannot_be_reached_for_its_default(session, started, monkeypatch):
+    def unreachable(*args, **kwargs):
+        raise ServerUnavailableError("cannot reach server")
+
+    monkeypatch.setattr(session.connection, "capabilities", unreachable)
+    with pytest.raises(ServerUnavailableError):
+        run_line(session, '/run "task"')
+    assert started == []

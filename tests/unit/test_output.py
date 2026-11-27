@@ -77,3 +77,37 @@ def test_confirm_defaults_to_no_and_shows_the_question(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
     assert output.confirm("Apply 5 change(s) to your LOCAL working tree?") is False
     assert "Apply 5 change(s) to your LOCAL working tree? [y/N]:" in capsys.readouterr().out
+
+
+class AsciiConsole(io.StringIO):
+    encoding = "ascii"
+
+
+def test_status_marks_use_symbols_where_the_console_can_show_them(capsys):
+    assert [output.status_mark(s) for s in ("ok", "warn", "fail", "skip")] == ["✓", "!", "✗", "-"]
+
+
+def test_status_marks_fall_back_to_plain_letters_on_a_narrow_console(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", AsciiConsole())
+    assert [output.status_mark(s) for s in ("ok", "warn", "fail", "skip")] == ["ok", "!!", "XX", "--"]
+
+
+def test_doctor_report_has_no_escape_codes_under_no_color(monkeypatch):
+    from remote_code_assistant.client.commands.doctor import render
+    from remote_code_assistant.client.doctor import Check, DoctorReport
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    terminal = use_terminal(monkeypatch)
+    report = DoctorReport(
+        checks=[
+            Check("server", "Server reachable", "ok", "fine"),
+            Check("tls", "Transport security", "warn", "plain HTTP", "use HTTPS"),
+            Check("agent", "Agent", "fail", "not ready", "start Docker"),
+            Check("token", "Token accepted", "skip", "skipped: server not reachable"),
+        ],
+        client_version="2.0.0", server_url="http://x",
+    )
+    render(report, as_json=False)
+    text = terminal.getvalue()
+    assert ESCAPE not in text
+    assert text.count("Fix:") == 2 and "1 ok" in text and "1 warning(s)" in text and "1 failed" in text
