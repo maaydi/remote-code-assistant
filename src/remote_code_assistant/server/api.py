@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
 
 from remote_code_assistant import __version__
+from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
 from remote_code_assistant.models import (
     AgentRequest,
+    CapabilitiesResponse,
     CommitRequest,
     CommitResponse,
     JobLogs,
@@ -20,17 +23,25 @@ from remote_code_assistant.models import (
     ProjectsResponse,
 )
 from remote_code_assistant.security.authentication import TokenAuthenticator
+from remote_code_assistant.server.capabilities import COPILOT, CapabilityService
 from remote_code_assistant.server.commit import CommitService
 from remote_code_assistant.server.jobs import JobManager
 from remote_code_assistant.server.sync_app import create_sync_app
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
+# Sent with the pre-3.0 route names; they keep working for all of 3.x and are removed in 4.0.
+_COMMIT_DEPRECATION = {"Deprecation": "true", "Link": '</api/v1/checkpoint>; rel="successor-version"'}
+
 
 def create_app(
     service: SnapshotService, token: str, *, max_request_bytes: int = 1024 * 1024,
-    jobs: JobManager | None = None,
+    jobs: JobManager | None = None, copilot: CopilotSettings | None = None, tls: bool = False,
 ) -> FastAPI:
     name = service.root.name
+    capabilities = CapabilityService(
+        root=service.root, version=__version__, started_at=datetime.now(UTC), tls=tls, jobs=jobs,
+        settings=getattr(jobs, "settings", None) or copilot or CopilotSettings(),
+    )
 
     def select_project(project: str | None = None) -> None:
         if project is not None and project != name:
@@ -65,8 +76,16 @@ def create_app(
 
     auth = [Depends(TokenAuthenticator(token))]
 
-    @app.post("/api/v1/agents/copilot/execute", response_model=JobResponse, status_code=202, dependencies=auth)
-    def execute(request: AgentRequest) -> JobResponse:
+    @app.get("/api/v1/capabilities", response_model=CapabilitiesResponse, dependencies=auth)
+    def get_capabilities(refresh: bool = False) -> CapabilitiesResponse:
+        return capabilities.capabilities(refresh=refresh)
+
+    # One route for every agent (``/agents/copilot/execute`` is simply the copilot case). Choosing the
+    # agent is the only thing the route knows about providers; everything else is the job manager's.
+    @app.post("/api/v1/agents/{agent}/execute", response_model=JobResponse, status_code=202, dependencies=auth)
+    def execute(agent: str, request: AgentRequest) -> JobResponse:
+        if agent != COPILOT:
+            raise HTTPException(status_code=404, detail=f"unknown agent: {agent}")
         try:
             return manager().create(request)
         except LookupError as exc:
@@ -105,8 +124,7 @@ def create_app(
 
     committer = CommitService(service, jobs)
 
-    @app.post("/api/v1/commit", response_model=CommitResponse, dependencies=auth)
-    def commit(request: CommitRequest) -> CommitResponse:
+    def run_commit(request: CommitRequest) -> CommitResponse:
         try:
             return committer.commit(request)
         except LookupError as exc:
@@ -117,5 +135,18 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitCommandError as exc:
             raise HTTPException(status_code=422, detail=f"git commit failed: {exc.stderr}") from exc
+
+    @app.post("/api/v1/checkpoint", response_model=CommitResponse, dependencies=auth)
+    def checkpoint(request: CommitRequest) -> CommitResponse:
+        return run_commit(request)
+
+    @app.post("/api/v1/commit", response_model=CommitResponse, dependencies=auth, deprecated=True)
+    def commit(request: CommitRequest, response: Response) -> CommitResponse:
+        try:
+            result = run_commit(request)
+        except HTTPException as exc:
+            raise HTTPException(exc.status_code, exc.detail, headers=_COMMIT_DEPRECATION) from exc
+        response.headers.update(_COMMIT_DEPRECATION)
+        return result
 
     return app

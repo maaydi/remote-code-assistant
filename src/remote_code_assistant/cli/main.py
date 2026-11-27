@@ -12,6 +12,7 @@ import typer
 from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import deprecated, handle_errors, mask_secret, report_deprecations
 from remote_code_assistant.client.commands.checkpoint import RESERVED_COMMIT_MESSAGE
+from remote_code_assistant.client.commands.doctor import run_standalone
 from remote_code_assistant.client.shell import open_context, run_shell
 from remote_code_assistant.config import (
     LOCAL_CONFIG_NAME,
@@ -152,6 +153,24 @@ ProjectArgument = Annotated[
 ]
 
 
+@app.command("info")
+@handle_errors
+def info(ctx: typer.Context) -> None:
+    """Show the connection, versions, project and whether the server's agent is ready."""
+    _selected_command(ctx, None, "/info")
+
+
+@app.command("doctor")
+@handle_errors
+def doctor(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the report as JSON.")] = False,
+) -> None:
+    """Check the connection, token, TLS, versions, local Git and the server's agent. Exit 1 on any failure."""
+    # Not through the session: an unreachable server is something to report, not a reason to stop.
+    run_standalone(_load(ctx.obj["config"], ctx.obj["overrides"]), as_json=as_json)
+
+
 @app.command("projects")
 @handle_errors
 def projects(ctx: typer.Context) -> None:
@@ -183,7 +202,7 @@ def run_job(
     ctx: typer.Context,
     task: Annotated[str | None, typer.Argument(help="Task for the agent (or use --prompt).")] = None,
     prompt: Annotated[str | None, typer.Option("--prompt", help="Task for the agent.")] = None,
-    agent: Annotated[str | None, typer.Option("--agent", help="Agent to use; default: copilot.")] = None,
+    agent: Annotated[str | None, typer.Option("--agent", help="Agent to use; default: the server's default.")] = None,
     timeout: Annotated[int | None, typer.Option("--timeout")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,

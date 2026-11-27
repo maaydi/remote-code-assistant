@@ -48,7 +48,7 @@ def server(
         "copilot": {"runtime": copilot_runtime, "executable": copilot_executable},
     })
     report_deprecations(settings)
-    def app_factory(service, secret, *, max_request_bytes):
+    def app_factory(service, secret, *, max_request_bytes, tls):
         jobs = None
         if settings.copilot.enabled:
             for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
@@ -69,6 +69,8 @@ def server(
                 service, CopilotAgent(runtime, settings.copilot), settings.copilot,
                 copilot_token,
             )
-        return create_app(service, secret, max_request_bytes=max_request_bytes, jobs=jobs)
+        return create_app(
+            service, secret, max_request_bytes=max_request_bytes, jobs=jobs, copilot=settings.copilot, tls=tls,
+        )
 
     serve(settings, log_level, app_factory=app_factory)

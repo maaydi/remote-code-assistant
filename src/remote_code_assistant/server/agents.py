@@ -6,16 +6,46 @@ import re
 import subprocess
 import threading
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.runtime import ExecutionRuntime
 
 
+@dataclass(frozen=True)
+class AgentStatus:
+    """Result of :meth:`CodingAgent.check`: can the installed agent run jobs, and if not, why."""
+
+    version: str | None = None
+    missing_flags: tuple[str, ...] = ()
+    reason: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return self.reason is None and not self.missing_flags
+
+
 class CodingAgent(ABC):
     @property
     def requires_token(self) -> bool:
         return True
+
+    @property
+    def runtime_name(self) -> str | None:
+        """``docker`` or ``host`` for agents that run through a runtime, else ``None``."""
+        return None
+
+    def check(self) -> AgentStatus:
+        """Report availability without starting a job (used by ``/capabilities`` and ``/doctor``).
+
+        The default asks :meth:`prepare` with a probe prompt; adapters that can say more override it.
+        """
+        try:
+            version, _ = self.prepare("availability check", None)
+        except ConfigurationError as exc:
+            return AgentStatus(reason=str(exc))
+        return AgentStatus(version=version)
 
     @abstractmethod
     def prepare(self, prompt: str, model: str | None) -> tuple[str, list[str]]:
@@ -36,6 +66,12 @@ class CodingAgent(ABC):
         pass
 
 
+_COPILOT_FLAGS = (
+    "--prompt", "--allow-tool", "--no-ask-user",
+    "--disable-builtin-mcps", "--no-auto-update", "--secret-env-vars", "--stream",
+)
+
+
 class CopilotAgent(CodingAgent):
     def __init__(self, runtime: ExecutionRuntime, settings: CopilotSettings) -> None:
         self.runtime = runtime
@@ -45,15 +81,26 @@ class CopilotAgent(CodingAgent):
     def requires_token(self) -> bool:
         return self.runtime.requires_token
 
-    def prepare(self, prompt: str, model: str | None) -> tuple[str, list[str]]:
+    @property
+    def runtime_name(self) -> str | None:
+        return self.settings.runtime
+
+    def _inspect(self, model: str | None) -> tuple[str, list[str]]:
+        """The installed CLI's version and the required options its ``--help`` does not mention."""
         version, help_text = self.runtime.inspect()
-        required = [
-            "--prompt", "--allow-tool", "--no-ask-user",
-            "--disable-builtin-mcps", "--no-auto-update", "--secret-env-vars", "--stream",
-        ]
-        if model:
-            required.append("--model")
+        required = [*_COPILOT_FLAGS, *(["--model"] if model else [])]
         missing = [flag for flag in required if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text)]
+        return version, missing
+
+    def check(self) -> AgentStatus:
+        try:
+            version, missing = self._inspect(None)
+        except ConfigurationError as exc:
+            return AgentStatus(reason=str(exc))
+        return AgentStatus(version=version, missing_flags=tuple(missing))
+
+    def prepare(self, prompt: str, model: str | None) -> tuple[str, list[str]]:
+        version, missing = self._inspect(model)
         if missing:
             raise ConfigurationError("installed Copilot CLI lacks required options: " + ", ".join(missing))
         tools = [tool.strip() for tool in self.settings.allowed_tools.split(",") if tool.strip()]

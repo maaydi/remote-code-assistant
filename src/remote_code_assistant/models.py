@@ -72,3 +72,35 @@ class CommitResponse(BaseModel):
     commit: str
     branch: str | None = None
     files: int
+
+
+class AgentCapability(BaseModel):
+    """What the server can do with one agent right now. Never contains paths or secrets."""
+
+    name: str
+    enabled: bool
+    available: bool
+    version: str | None = None
+    runtime: Literal["docker", "host"] | None = None
+    missing_flags: list[str] = Field(default_factory=list)
+    reason: str | None = None
+
+
+class LimitsInfo(BaseModel):
+    timeout: int
+    max_timeout: int
+    max_output_bytes: int
+    max_jobs: int
+
+
+class CapabilitiesResponse(BaseModel):
+    """Response of GET /api/v1/capabilities (additive in 3.0)."""
+
+    version: str
+    api_version: str
+    project: str
+    default_agent: str
+    agents: list[AgentCapability]
+    limits: LimitsInfo
+    tls: bool
+    started_at: datetime  # job history lives in memory and starts empty at this moment

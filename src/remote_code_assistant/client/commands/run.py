@@ -9,13 +9,14 @@ from pydantic import ValidationError
 
 from remote_code_assistant.cli import output
 from remote_code_assistant.client.commands.base import Command
+from remote_code_assistant.client.commands.info import load_capabilities
 from remote_code_assistant.client.commands.jobs import follow_job
 from remote_code_assistant.client.commands.parser import flag, option, parse
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.domain.exceptions import ConfigurationError, ServerUnavailableError
 from remote_code_assistant.models import AgentRequest
 
-DEFAULT_AGENT = "copilot"  # until the server reports its default (capabilities, Phase 4)
+FALLBACK_AGENT = "copilot"  # for servers too old to report their default agent
 _AGENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
@@ -33,6 +34,11 @@ class Run(Command):
             'Example: /run "Implement task T001"'
         )
 
+    @staticmethod
+    def _server_default(context: CommandContext) -> str:
+        capabilities = load_capabilities(context)
+        return capabilities.default_agent if capabilities else FALLBACK_AGENT
+
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/run", arguments, [
             option("--prompt"), option("--agent"), option("--timeout"), option("--model"),
@@ -43,7 +49,7 @@ class Run(Command):
         prompt = parsed.get("--prompt") or (parsed.positionals[0] if parsed.positionals else None)
         if prompt is None:
             raise ConfigurationError('/run requires a task: /run "task text"')
-        agent = parsed.get("--agent", DEFAULT_AGENT) or DEFAULT_AGENT
+        agent = parsed.get("--agent") or self._server_default(context)
         if not _AGENT_NAME.fullmatch(agent):
             raise ConfigurationError(f"invalid agent name {agent!r}")
         try:

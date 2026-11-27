@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.domain.exceptions import ConfigurationError
+from remote_code_assistant.models import CapabilitiesResponse
 
 if TYPE_CHECKING:
     from remote_code_assistant.client.commands.registry import CommandRegistry
@@ -19,6 +20,9 @@ class CommandContext:
     local_project: Path
     registry: CommandRegistry
     running: bool = True
+    verify_tls: bool = True
+    # What the server reported about itself, filled in lazily (see client.commands.info.load_capabilities).
+    capabilities: CapabilitiesResponse | None = None
 
     @property
     def project(self) -> str | None:

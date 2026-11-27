@@ -12,6 +12,7 @@ from remote_code_assistant import __version__
 from remote_code_assistant.cli import output
 from remote_code_assistant.cli.common import error, url_is_plaintext_remote, warn
 from remote_code_assistant.client.commands import default_registry
+from remote_code_assistant.client.commands.info import agent_summary, load_capabilities, transport_label
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.config import Settings
@@ -28,9 +29,8 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
         warn("connecting over plain HTTP; use HTTPS or a trusted network/SSH tunnel.")
     if not client.verify_tls:
         warn("TLS certificate verification is disabled.")
-    verify: bool | str = str(client.ca_cert) if client.ca_cert else client.verify_tls
     with HttpClient(
-        client.server_url, settings.token, timeout=client.timeout, verify=verify,
+        client.server_url, settings.token, timeout=client.timeout, verify=client.verify,
         metadata=ClientMetadata(),
     ) as connection:
         projects = connection.projects().projects
@@ -41,6 +41,7 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
             connection=connection,
             local_project=(client.project or Path.cwd()).expanduser(),
             registry=default_registry(),
+            verify_tls=client.verify_tls,
         )
 
 
@@ -48,14 +49,11 @@ def run_shell(settings: Settings) -> None:
     with open_context(settings) as context:
         context.connection.health()
         url = context.connection.base_url
-        transport = (
-            "HTTPS" if url.startswith("https://")
-            else "HTTP - trusted network only" if url_is_plaintext_remote(url) else "HTTP, loopback"
-        )
         output.secho(f"\n  Remote Code Assistant {__version__}", bold=True)
-        output.echo(f"  Server   {url}   ({transport})")
+        output.echo(f"  Server   {url}   ({transport_label(url, context.verify_tls)})")
         output.echo(f"  Project  {context.project}  ->  {context.local_project}")
-        output.echo("\n  /help for commands.\n")
+        output.echo(f"  Agent    {agent_summary(load_capabilities(context))}")
+        output.echo("\n  /help for commands, /doctor if something looks wrong.\n")
         while context.running:
             try:
                 prompt = f"{context.project} > " if context.project else "> "

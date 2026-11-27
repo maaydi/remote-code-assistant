@@ -16,6 +16,7 @@ from remote_code_assistant.domain.exceptions import (
 from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, ChangeSummary, HealthResponse
 from remote_code_assistant.models import (
     AgentRequest,
+    CapabilitiesResponse,
     ClientMetadata,
     CommitRequest,
     CommitResponse,
@@ -73,6 +74,11 @@ class HttpClient:
     def projects(self) -> ProjectsResponse:
         return self._request("GET", "/api/v1/projects", ProjectsResponse)
 
+    def capabilities(self, *, refresh: bool = False) -> CapabilitiesResponse:
+        """What the server can do now. ``refresh`` makes it re-check its agents instead of answering from cache."""
+        params = {"refresh": "true"} if refresh else None
+        return self._request("GET", "/api/v1/capabilities", CapabilitiesResponse, params=params)
+
     def status(self, include_untracked: bool = True) -> ChangeSummary:
         params = {"include_untracked": str(include_untracked).lower()}
         return self._request("GET", "/api/v1/status", ChangeSummary, params=params)
@@ -102,7 +108,7 @@ class HttpClient:
         return self._request("POST", f"/api/v1/jobs/{job_id}/cancel", JobResponse)
 
     def commit(self, request: CommitRequest) -> CommitResponse:
-        return self._request("POST", "/api/v1/commit", CommitResponse, json=request.model_dump(mode="json"))
+        return self._request("POST", "/api/v1/checkpoint", CommitResponse, json=request.model_dump(mode="json"))
 
     # ------------------------------------------------------------- internals
     def _request(self, method: str, path: str, model: type[M], **kwargs: Any) -> M:

@@ -55,7 +55,7 @@ def serve(
         max_total_bytes=ss.max_total_bytes,
         cache_ttl_seconds=ss.cache_ttl_seconds,
     )
-    app = app_factory(service, secret, max_request_bytes=ss.max_request_bytes)
+    app = app_factory(service, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert))
     scheme = "https" if ss.tls_cert else "http"
     typer.echo(f"{LABEL} serving {root} on {scheme}://{ss.host}:{ss.port}  (Ctrl+C to stop)")
     uvicorn.run(

@@ -63,3 +63,25 @@ def separator() -> str:
     except (UnicodeEncodeError, LookupError):
         return " - "
     return " \u00b7 "
+
+
+_MARKS = {"ok": "✓", "warn": "!", "fail": "✗", "skip": "-"}
+_PLAIN_MARKS = {"ok": "ok", "warn": "!!", "fail": "XX", "skip": "--"}
+_MARK_COLORS = {"ok": typer.colors.GREEN, "warn": typer.colors.YELLOW, "fail": typer.colors.RED, "skip": None}
+
+
+def status_mark(status: str) -> str:
+    """The check/cross/bang for a diagnostic result, or two ASCII characters if the console cannot show them.
+
+    All marks switch together so the columns they introduce stay aligned.
+    """
+    try:
+        for mark in _MARKS.values():
+            mark.encode(getattr(sys.stdout, "encoding", None) or "ascii")
+    except (UnicodeEncodeError, LookupError):
+        return _PLAIN_MARKS[status]
+    return _MARKS[status]
+
+
+def status_color(status: str) -> str | None:
+    return _MARK_COLORS[status]

@@ -33,6 +33,11 @@ class ClientSettings(_Section):
     ca_cert: Path | None = None
     verify_tls: bool = True
 
+    @property
+    def verify(self) -> bool | str:
+        """The value httpx expects for ``verify``: a CA bundle path, or whether to verify at all."""
+        return str(self.ca_cert) if self.ca_cert else self.verify_tls
+
 
 class SecuritySettings(_Section):
     token: SecretStr | None = None
