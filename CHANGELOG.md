@@ -6,7 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.0 until the release gate passes.
+## [3.0.0] - 2026-11-27
+
+"Clarity & release-ready".
 
 ### Fixed
 - The server no longer crashes at startup when Copilot execution is enabled on current FastAPI/Starlette
