@@ -13,7 +13,9 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
   releases (`FastAPI.add_event_handler` no longer exists). Job shutdown now runs from a FastAPI lifespan handler.
 - Token authentication no longer fails on older FastAPI releases that cannot resolve string annotations on a
   callable dependency.
-- The declared dependency floors are now real: the minimum `typer` is 0.13 (0.12.x cannot parse `X | None`
+- The minimum `typer` is now 0.15.4: 0.13/0.14 crash on `--help` when paired with Click 8.2 or newer, which a plain
+  `pip install` of the older floor could resolve. Verified in the minimum-versions CI job.
+- The declared dependency floors are now real: the minimum `typer` was raised to 0.13 (0.12.x cannot parse `X | None`
   annotations). All floors are verified in CI against `ci/constraints-min.txt`.
 
 ### Added
@@ -38,6 +40,39 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
 - The package version is defined once, in `pyproject.toml`, and read at runtime from the installed package
   metadata. The hard-coded version strings and the README version badge were removed.
 - The Copilot Docker image is built with a version argument and runs as the unprivileged `node` user by default.
+- **New command language** (the same names in the shell and as `rca <command>`): `/pull` (was `/fetch`),
+  `/checkpoint` (was `/commit`), `/run` (was `/copilot`; the agent is an argument: `--agent copilot`),
+  `/logs <id> [--follow]` (was `/job`), `/jobs [id]` (now also shows one job), `/use` (was `/cd`),
+  `/status` (now also says whether each remote change is already in your local tree), `/cancel` and `/projects`
+  keep their names. `/help` groups commands as Session / Inspect / Run / Sync / Remote Git; `/help --all` also lists
+  deprecated and reserved names.
+- Every line that reports a change starts with the side it happened on, `[remote]` or `[local]`, and confirmation
+  prompts name the side (`Apply 5 change(s) to your LOCAL working tree?`, `Commit 3 file(s) in the REMOTE server
+  repository?`). Colors honor `NO_COLOR` and are never written to a pipe.
+- Process exit codes are now identical for `rca <command>` and its slash command: `0` ok, `1` command failed,
+  `2` usage/configuration error, `3` server unreachable or token rejected, `4` pull blocked by conflicts,
+  `5` job failed, `6` job timed out, `7` job cancelled, `130` interrupted. Previously conflicts exited 3 and
+  server errors 4.
+- Job IDs may be given as any unique prefix of at least four characters; `/jobs` prints the first twelve.
+- Additive API fields on jobs: `agent`, `created_at`, `finished_at` (older clients ignore them). All routes are unchanged.
+- One option parser for all slash commands: unknown, repeated and valueless options are rejected consistently, and
+  `--` lets a task start with a dash.
+
+### Deprecated (removed in 4.0)
+- `/fetch`, `/copilot`, `/job`, `/cd` and the CLI subcommands `rca fetch`, `rca copilot`, `rca job`. They still work,
+  are hidden from `--help`, and print one line on stderr (`/fetch is deprecated; use /pull`).
+- Naming a remote project on a command (`rca status NAME`, `rca copilot --project NAME`); use `rca use NAME`.
+  A server exposes one project in 3.x.
+
+### Migration from 2.x
+| 2.x | 3.x |
+|---|---|
+| `/fetch`, `rca fetch` | `/pull`, `rca pull` (same flags) |
+| `/copilot --prompt "…"`, `rca copilot` | `/run "…"`, `rca run "…"` (`--agent copilot` is the default) |
+| `/job <id>`, `rca job <id>` | `/logs <id> --follow`, `rca logs <id> --follow` |
+| `/cd`, `rca … --project` | `/use`, `rca use` |
+| `/commit -m "…"`, `rca commit` | `/checkpoint -m "…"`, `rca checkpoint`. `/commit` no longer runs: it exits with code 2 and explains the choice between `/checkpoint` (server repository) and `git commit` (your clone). |
+| Scripts that test exit codes 3 or 4 | Conflicts are now 4; an unreachable server or rejected token is 3. |
 
 ### Removed
 - The remains of the standalone `git-sync` product: `python -m git_sync`, the `git_sync.cli.*` commands and their
