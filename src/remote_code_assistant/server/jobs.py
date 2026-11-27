@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from remote_code_assistant.config import CopilotSettings
@@ -91,7 +92,9 @@ class JobManager:
             if len(self.jobs) >= self.settings.max_jobs:
                 raise RuntimeError("job history is full; restart the server to clear it")
             job_id = uuid4().hex
-            job = _Job(request, JobResponse(id=job_id, project=request.project, status="pending"))
+            job = _Job(request, JobResponse(
+                id=job_id, project=request.project, status="pending", created_at=datetime.now(UTC),
+            ))
             self.jobs[job_id] = job
             self.keys[request.idempotency_key] = job_id
             thread = threading.Thread(target=self._run, args=(job,), daemon=True, name=f"rca-{job_id}")
@@ -223,6 +226,9 @@ class JobManager:
             with self.lock:
                 job.response.status = "failed"
                 job.response.error = message
+        finally:
+            with self.lock:
+                job.response.finished_at = datetime.now(UTC)
 
     def _monitor(self, job: _Job, finished: threading.Event) -> None:
         timeout = min(job.request.timeout or self.settings.timeout, self.settings.max_timeout)

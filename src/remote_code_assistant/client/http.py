@@ -84,9 +84,9 @@ class HttpClient:
     def get_change_set(self, change_id: str) -> ChangeSet:
         return self._request("GET", f"/api/v1/changes/{change_id}", ChangeSet)
 
-    def execute_copilot(self, request: AgentRequest) -> JobResponse:
+    def start_job(self, agent: str, request: AgentRequest) -> JobResponse:
         return self._request(
-            "POST", "/api/v1/agents/copilot/execute", JobResponse, json=request.model_dump(),
+            "POST", f"/api/v1/agents/{agent}/execute", JobResponse, json=request.model_dump(),
         )
 
     def jobs(self) -> JobsResponse:

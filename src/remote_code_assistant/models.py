@@ -1,6 +1,7 @@
 """Metadata exchanged between the client and the single-project server."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,6 +40,10 @@ class JobResponse(BaseModel):
     change_id: str | None = None
     changes: ChangeSummary | None = None
     error: str | None = None
+    # Additive in 3.0; older servers omit them.
+    agent: str = "copilot"
+    created_at: datetime | None = None
+    finished_at: datetime | None = None
 
 
 class JobLogs(BaseModel):
@@ -52,7 +57,7 @@ class JobsResponse(BaseModel):
 
 
 class CommitRequest(BaseModel):
-    """Commit exactly the remote changes the client verified it has fetched."""
+    """Commit exactly the remote changes the client verified it has pulled."""
 
     model_config = ConfigDict(extra="forbid")
 

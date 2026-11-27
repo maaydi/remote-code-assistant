@@ -1,4 +1,4 @@
-"""Commit fetched remote changes in the server's local repository (never pushes)."""
+"""Commit pulled remote changes in the server's local repository (never pushes)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _nul(paths: list[str]) -> bytes:
 
 
 class StaleCommitError(RuntimeError):
-    """The server working tree no longer matches the changes the client fetched."""
+    """The server working tree no longer matches the changes the client pulled."""
 
 
 class CommitService:
@@ -50,7 +50,7 @@ class CommitService:
             expected = sorted(request.files, key=lambda change: change.path)
             if current.repository.head != request.head or sorted(current.files, key=lambda c: c.path) != expected:
                 raise StaleCommitError(
-                    "remote changes differ from the fetched changes; run /fetch again before /commit"
+                    "remote changes differ from the pulled changes; run /pull again before /checkpoint"
                 )
             paths = sorted({
                 path for change in request.files

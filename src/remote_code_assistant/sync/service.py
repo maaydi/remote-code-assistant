@@ -1,4 +1,4 @@
-"""Pull use cases: fetch, validate, detect conflicts and apply a change set to the local tree."""
+"""Pull use cases: fetch, validate, detect conflicts and apply a snapshot to the local tree."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class PullService:
             # (also case-insensitively, which matters on Windows/macOS).
             key = os.path.normcase(change.path)
             if key in seen:
-                raise PathValidationError(f"path {change.path!r} appears more than once in the change set")
+                raise PathValidationError(f"path {change.path!r} appears more than once in the snapshot")
             seen[key] = change.path
             data = change.decoded_content() if change.operation.has_content else None
             if data is not None and change.mode == MODE_SYMLINK:

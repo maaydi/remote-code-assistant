@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+# Process exit codes, identical for ``rca <command>`` and the same slash command in a script.
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+EXIT_SERVER = 3
+EXIT_CONFLICTS = 4
+EXIT_JOB_FAILED = 5
+EXIT_JOB_TIMEOUT = 6
+EXIT_JOB_CANCELLED = 7
+EXIT_INTERRUPTED = 130
+
 
 class RcaError(Exception):
     """Base class for all Remote Code Assistant errors."""
 
-    exit_code = 1
+    exit_code = EXIT_FAILED
 
 
 class GitCommandError(RcaError):
@@ -22,7 +33,7 @@ class NotAGitRepositoryError(RcaError):
 
 
 class ConfigurationError(RcaError):
-    exit_code = 2
+    exit_code = EXIT_USAGE
 
 
 class ConcurrentModificationError(RcaError):
@@ -46,7 +57,7 @@ class ChecksumMismatchError(RcaError):
 
 
 class ConflictError(RcaError):
-    exit_code = 3
+    exit_code = EXIT_CONFLICTS
 
     def __init__(self, conflicts: list) -> None:
         self.conflicts = conflicts
@@ -54,7 +65,7 @@ class ConflictError(RcaError):
 
 
 class ApplyError(RcaError):
-    """Applying the change set failed; the batch was rolled back."""
+    """Applying the pulled changes failed; the batch was rolled back."""
 
 
 class RollbackError(RcaError):
@@ -62,15 +73,15 @@ class RollbackError(RcaError):
 
 
 class ServerError(RcaError):
-    exit_code = 4
+    """The server answered with an error (exit 1); unreachable or unauthorized servers exit 3."""
 
 
 class ServerUnavailableError(ServerError):
-    pass
+    exit_code = EXIT_SERVER
 
 
 class AuthenticationError(ServerError):
-    pass
+    exit_code = EXIT_SERVER
 
 
 class RemoteConcurrentModificationError(ServerError):

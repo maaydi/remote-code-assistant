@@ -85,7 +85,7 @@ async def _empty_receive() -> Message:
 _ERRORS = {
     401: {"model": ErrorResponse, "description": "Missing or invalid token"},
     409: {"model": ErrorResponse, "description": "Working tree changed during snapshot"},
-    413: {"model": ErrorResponse, "description": "Request or change set too large"},
+    413: {"model": ErrorResponse, "description": "Request or snapshot too large"},
 }
 
 
@@ -139,7 +139,7 @@ def create_sync_app(
     @app.post("/api/v1/changes", response_model=ChangeSet, dependencies=protected, responses=_ERRORS)
     def create_changes(request: ChangeSetRequest | None = Body(default=None)) -> ChangeSet:
         change_set = service.create_change_set(request or ChangeSetRequest())
-        log.info("served change set %s (%d files)", change_set.change_id, len(change_set.files))
+        log.info("served snapshot %s (%d files)", change_set.change_id, len(change_set.files))
         return change_set
 
     @app.get(
@@ -148,7 +148,7 @@ def create_sync_app(
     def get_changes(change_id: str) -> ChangeSet:
         change_set = service.get_change_set(change_id)
         if change_set is None:
-            raise HTTPException(status_code=404, detail="change set not found or expired")
+            raise HTTPException(status_code=404, detail="snapshot not found or expired")
         return change_set
 
     return app

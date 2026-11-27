@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-import typer
-
+from remote_code_assistant.cli import output
 from remote_code_assistant.client.context import CommandContext
+
+# Help sections, in display order. A command outside these (a test or plugin) lands in "Other".
+GROUPS = ("Session", "Inspect", "Run", "Sync", "Remote Git")
 
 
 class Command(ABC):
@@ -16,15 +18,23 @@ class Command(ABC):
 
     def on_disable(self, context: CommandContext, arguments: list[str]) -> None:
         """Notify the user instead of executing a disabled command."""
-        typer.echo(f"{self.command()} is disabled.")
+        output.echo(f"{self.command()} is disabled.")
+
+    def group(self) -> str:
+        """Help section: one of :data:`GROUPS`."""
+        return "Other"
+
+    def hidden(self) -> bool:
+        """Hidden commands are listed only by ``/help --all`` (reserved names, for example)."""
+        return False
 
     @abstractmethod
     def command(self) -> str:
-        """Return the slash command, for example /fetch."""
+        """Return the slash command, for example /pull."""
 
     @abstractmethod
     def documentation(self) -> str:
-        """Return usage, description and examples displayed by /help."""
+        """Return usage, description and an example, displayed by /help."""
 
     @abstractmethod
     def execute(self, context: CommandContext, arguments: list[str]) -> None:

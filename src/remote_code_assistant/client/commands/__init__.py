@@ -1,29 +1,33 @@
-"""Built-in Git commands. Register additional strategies here."""
+"""Built-in slash commands. Register additional strategies in :func:`default_registry`."""
 
-from remote_code_assistant.client.commands.change_directory import ChangeDirectory
-from remote_code_assistant.client.commands.copilot import Cancel, Copilot, Job, Jobs
+from remote_code_assistant.client.commands.checkpoint import Checkpoint, Commit
 from remote_code_assistant.client.commands.exit import Exit
-from remote_code_assistant.client.commands.git_commit import GitCommit
-from remote_code_assistant.client.commands.git_fetch import GitFetch
-from remote_code_assistant.client.commands.git_status import GitStatus
 from remote_code_assistant.client.commands.help import Help
+from remote_code_assistant.client.commands.jobs import Cancel, Jobs, Logs
 from remote_code_assistant.client.commands.projects import Projects
-from remote_code_assistant.client.commands.registry import CommandRegistry
+from remote_code_assistant.client.commands.pull import Pull
+from remote_code_assistant.client.commands.registry import Alias, CommandRegistry
+from remote_code_assistant.client.commands.run import Run
+from remote_code_assistant.client.commands.status import Status
+from remote_code_assistant.client.commands.use import Use
+
+# Removed in 4.0. Each prints one deprecation line and runs its replacement.
+DEPRECATED_ALIASES = (
+    Alias("/fetch", "/pull", "/pull"),
+    Alias("/copilot", "/run", "/run --agent copilot", before=("--agent", "copilot")),
+    Alias("/job", "/logs", "/logs <id> --follow", after=("--follow",)),
+    Alias("/cd", "/use", "/use"),
+)
 
 
 def default_registry() -> CommandRegistry:
     return CommandRegistry(
         [
-            Help(),
-            Projects(),
-            ChangeDirectory(),
-            GitStatus(),
-            GitFetch(),
-            GitCommit(),
-            Copilot(),
-            Jobs(),
-            Job(),
-            Cancel(),
-            Exit(),
-        ]
+            Help(), Use(), Exit(),
+            Projects(), Status(), Jobs(), Logs(),
+            Run(), Cancel(),
+            Pull(),
+            Checkpoint(), Commit(),
+        ],
+        [*DEPRECATED_ALIASES, Alias("/quit", "/exit", "/exit", deprecated=False)],
     )

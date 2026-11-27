@@ -9,6 +9,7 @@ from pathlib import Path
 import typer
 
 from remote_code_assistant import __version__
+from remote_code_assistant.cli import output
 from remote_code_assistant.cli.common import error, url_is_plaintext_remote, warn
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.context import CommandContext
@@ -46,11 +47,15 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
 def run_shell(settings: Settings) -> None:
     with open_context(settings) as context:
         context.connection.health()
-        typer.secho(f"Remote Code Assistant {__version__}", bold=True)
-        typer.echo(f"Connected to: {context.connection.base_url}")
-        typer.echo(f"Remote project: {context.project}")
-        typer.echo(f"Local project: {context.local_project}")
-        typer.echo("Type /help to see available commands.\n")
+        url = context.connection.base_url
+        transport = (
+            "HTTPS" if url.startswith("https://")
+            else "HTTP - trusted network only" if url_is_plaintext_remote(url) else "HTTP, loopback"
+        )
+        output.secho(f"\n  Remote Code Assistant {__version__}", bold=True)
+        output.echo(f"  Server   {url}   ({transport})")
+        output.echo(f"  Project  {context.project}  ->  {context.local_project}")
+        output.echo("\n  /help for commands.\n")
         while context.running:
             try:
                 prompt = f"{context.project} > " if context.project else "> "

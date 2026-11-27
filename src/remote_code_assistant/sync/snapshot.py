@@ -180,7 +180,7 @@ class SnapshotBuilder:
                     total += len(collected.data)
                     if total > self.max_total_bytes:
                         raise ChangeSetTooLargeError(
-                            f"change set exceeds the configured limit of {self.max_total_bytes} bytes"
+                            f"snapshot exceeds the configured limit of {self.max_total_bytes} bytes"
                         )
                     attempt.contents[item.path] = collected
                 else:

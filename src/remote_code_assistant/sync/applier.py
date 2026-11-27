@@ -106,7 +106,7 @@ class FileApplier:
             shutil.rmtree(txn_dir, ignore_errors=True)
             if isinstance(exc, ApplyError | ChecksumMismatchError | KeyboardInterrupt):
                 raise
-            raise ApplyError(f"failed to apply change set, all changes rolled back: {exc}") from exc
+            raise ApplyError(f"failed to apply the snapshot, all changes rolled back: {exc}") from exc
 
         shutil.rmtree(staging_dir, ignore_errors=True)
         if any(e.kind != "absent" for e in journal):
