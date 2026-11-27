@@ -39,3 +39,6 @@ runtime you chose**.
   `/checkpoint` (formerly `/commit`) commits only changes the client has verified it already holds.
 
 Do not place server credentials or sensitive files inside the exposed project directory.
+
+The detailed threat model, the list of controls and a hardening checklist are in
+[docs/security.md](docs/security.md).

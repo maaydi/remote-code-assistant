@@ -93,6 +93,10 @@ def _major_minor(version: str) -> tuple[int, int] | None:
     return (int(match[1]), int(match[2])) if match else None
 
 
+# The package is not on a package index: an upgrade means installing a newer checkout or wheel.
+_UPGRADE_HOW = "update the checkout and run `pip install -U .`, or install the newer wheel"
+
+
 def _agent_hint(agent: AgentCapability) -> str:
     reason = agent.reason or ""
     if agent.missing_flags:
@@ -227,7 +231,7 @@ class _Run:
         if self.health.api_version != API_VERSION:
             return Check(
                 "version", title, "fail", f"{summary}; API {self.health.api_version} vs {API_VERSION}",
-                "Upgrade the older side so both speak the same API: pip install -U remote-code-assistant",
+                f"Upgrade the older side so both speak the same API: {_UPGRADE_HOW}.",
             )
         mine, theirs = _major_minor(self.client_version), _major_minor(server)
         if mine is None or theirs is None:
@@ -235,7 +239,7 @@ class _Run:
         if mine == theirs:
             return Check("version", title, "ok", summary)
         older = "server" if theirs < mine else "client"
-        hint = f"Upgrade the {older}: pip install -U remote-code-assistant"
+        hint = f"Upgrade the {older}: {_UPGRADE_HOW}."
         return Check("version", title, "fail" if mine[0] != theirs[0] else "warn", summary, hint)
 
     # 5, 6 ---------------------------------------------------------------- git

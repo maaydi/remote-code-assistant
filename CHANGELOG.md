@@ -15,8 +15,9 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
   callable dependency.
 - The minimum `typer` is now 0.15.4: 0.13/0.14 crash on `--help` when paired with Click 8.2 or newer, which a plain
   `pip install` of the older floor could resolve. Verified in the minimum-versions CI job.
-- The declared dependency floors are now real: the minimum `typer` was raised to 0.13 (0.12.x cannot parse `X | None`
-  annotations). All floors are verified in CI against `ci/constraints-min.txt`.
+- The declared dependency floors are now real (0.12.x of `typer` could not parse `X | None` annotations, and old
+  FastAPI could not resolve the authenticator's annotations). All floors are verified in CI against
+  `ci/constraints-min.txt`.
 
 ### Added
 - **Diagnostics.** `/doctor` (and `rca doctor [--json]`) runs ordered checks and prints a fix for each problem:
@@ -37,7 +38,12 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
 - `POST /api/v1/checkpoint`, the new name of `POST /api/v1/commit`. The client uses it; the old path keeps answering
   for all of 3.x and now sends a `Deprecation: true` header (and a `Link` to its successor). Removed in 4.0.
 - `docs/agents.md`: how agents, runtimes and the job manager fit together, and why the agent interface is redesigned
-  in 3.5 rather than now.
+  in 3.5 rather than now. It now also holds the agent setup (Docker image, host mode, limits) that used to be in the README.
+- `docs/security.md`: the threat model, the controls the product provides, what it does not protect against, and a
+  hardening checklist.
+- README restructured: what it is, 5-minute quick start for Windows and Linux, daily workflow, command reference with a
+  side column, configuration, agent setup, security model, troubleshooting (every `/doctor` hint), migration from 2.x,
+  roadmap and known limitations, development.
 - `LICENSE` (MIT), `SECURITY.md`, this changelog.
 - Continuous integration: lint and type checks, test matrix on Windows and Linux (Python 3.11–3.13), a run
   against the minimum supported dependency versions, and a wheel build/install smoke test.
@@ -52,7 +58,7 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
   `RcaError`, `client.producer_url` → `client.server_url`. User-visible messages say *server* and *client*.
 - The entry points now live at `remote_code_assistant.cli.main:run` (`rca`, `remote-code-assistant`); reinstall to
   refresh the generated scripts.
-- New transactional backups of `/fetch` go to `.git/rca/backups` instead of `.git/git-sync/backups`.
+- New transactional backups of a pull (then `/fetch`, now `/pull`) go to `.git/rca/backups` instead of `.git/git-sync/backups`.
 - Legacy configuration (`[producer]`/`[consumer]` sections, `client.producer_url`, `GIT_SYNC_*` variables,
   `git-sync.toml` and `~/.config/git-sync/config.toml`) still works but now prints one deprecation warning per
   item that names its replacement. Support ends in 4.0.
@@ -75,7 +81,8 @@ Work towards 3.0.0 ("Clarity & release-ready"). The version number stays at 2.0.
 - Job IDs may be given as any unique prefix of at least four characters; `/jobs` prints the first twelve.
 - Additive API fields on jobs: `agent`, `created_at`, `finished_at` (older clients ignore them). All routes are unchanged.
 - One option parser for all slash commands: unknown, repeated and valueless options are rejected consistently, and
-  `--` lets a task start with a dash.
+  `--` lets a task start with a dash inside the session (`/run -- "-x"`); on the command line use `--prompt "-x"`,
+  because the shell-level parser consumes `--`.
 
 ### Known limitations
 - Job history, idempotency keys and logs are kept in memory: they are cleared when the server restarts, and

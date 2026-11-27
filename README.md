@@ -4,449 +4,483 @@
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
-**Remote Code Assistant (RCA)** transfers uncommitted Git working-tree changes
-from a remote machine to your local clone. Optionally, it can run Copilot CLI
-in a Docker workspace or directly in the server repository, and `/commit` saves
-fetched remote changes as a commit in the server repository (never pushed).
-Synchronization and job orchestration do not stage or commit changes themselves;
-a host-mode agent can modify Git metadata using the server account's permissions.
+- [What it is](#what-it-is)
+- [Quick start](#quick-start-5-minutes)
+- [Daily workflow](#daily-workflow)
+- [Command reference](#command-reference)
+- [Configuration](#configuration)
+- [Agent setup](#agent-setup)
+- [Security model](#security-model)
+- [Troubleshooting](#troubleshooting)
+- [Migration from 2.x](#migration-from-2x)
+- [Roadmap and known limitations](#roadmap-and-known-limitations)
+- [Development](#development)
 
-The standalone `git-sync` command has been removed. Use `rca` (or
-`remote-code-assistant`) for all user operations; synchronization is available
-through `/fetch`. The synchronization engine remains an internal implementation
-detail of RCA.
+## What it is
 
-## Installation
+**Remote Code Assistant (RCA)** lets you drive a coding agent (GitHub Copilot CLI today) that is installed on a
+**remote machine** from the terminal of a **local machine** that has no agent installed, and bring the agent's
+changes back into your **local Git clone** for review and commit.
 
-Both machines require Python 3.11 or newer and the `git` CLI in `PATH`.
+```text
+  LOCAL machine (rca client)                         REMOTE machine (rca server)
+  ┌───────────────────────────┐   HTTP + bearer     ┌─────────────────────────────┐
+  │ REPL / scripts            │ ──────────────────▶ │ FastAPI                     │
+  │ /run  /status  /pull ...  │ ◀────────────────── │ ├─ job manager ─▶ agent CLI │
+  │ local Git clone           │   logs, snapshots   │ ├─ Git inspector/snapshots  │
+  └───────────────────────────┘                     │ └─ server Git repository    │
+                                                    └─────────────────────────────┘
+```
+
+Words used throughout: **remote** is the server machine and its repository; **local** is the client machine
+and its clone. A **job** is one agent run. A **snapshot** is a consistent, checksummed capture of the remote
+changes. A **pull** copies remote changes into your local working tree. A **checkpoint** is a Git commit made
+in the *server* repository, never pushed.
+
+These guarantees always hold (they are covered by tests):
+
+1. The server never needs Git remote access and never pushes.
+2. Nothing is committed automatically, on either side.
+3. Nothing is applied to your working tree without an explicit `/pull`.
+4. The client never sends filesystem paths; the server resolves everything.
+5. Applying remote changes is checksum-verified, conflict-aware, transactional and reversible on failure.
+6. The server never writes outside its project directory.
+7. There is no generic shell or command endpoint on the server.
+
+Not included, on purpose: continuous background sync, auto-commit, auto-push, a database, a web UI,
+multi-tenant hosting.
+
+## Quick start (5 minutes)
+
+### Prerequisites
+
+Both machines need Python 3.11 or newer and `git` on `PATH`. The remote machine additionally needs a coding
+agent to use `/run`; `/status` and `/pull` work without one.
+
+- GitHub Copilot CLI: see GitHub's
+  [installation](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) and
+  [authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
+  guides. A GitHub Copilot subscription is required.
+- Docker with Linux containers, if you choose the (default) Docker runtime. See [Agent setup](#agent-setup).
+
+### 1. Install (both machines)
 
 ```bash
 pip install .
-# For development:
-pip install -e ".[dev]"
 rca --version
 ```
 
-`python -m remote_code_assistant` also works. For an offline machine, build wheels
-on a connected machine with `pip wheel . -w dist`, copy them over, then install
-with `pip install --no-index --find-links dist remote-code-assistant`.
+`python -m remote_code_assistant` works too. For an offline machine, build wheels on a connected machine with
+`pip wheel . -w dist`, copy them over, then `pip install --no-index --find-links dist remote-code-assistant`.
 
-## Quick start
+### 2. Remote machine: create the configuration and start the server
 
-Each server exposes **one Git repository**, identified by its Git root directory
-name. Initialize and start the server on the remote machine:
+Each server exposes **one Git repository** (see [limitations](#roadmap-and-known-limitations)).
+
+Linux / macOS:
 
 ```bash
-rca init --project /opt/projects/my-app
-# Use the generated token on both machines.
-export RCA_TOKEN='<shared-token>'
+rca init --project /opt/projects/my-app      # prints a generated token
+export RCA_TOKEN='<token printed above>'
 rca server --host 0.0.0.0 --port 8765
 ```
 
-On the local machine, enter the corresponding existing Git clone before
-initializing (PowerShell example):
+Windows (PowerShell):
+
+```powershell
+rca init --project C:\dev\my-app
+$env:RCA_TOKEN = '<token printed above>'
+rca server --host 0.0.0.0 --port 8765
+```
+
+The server binds to `127.0.0.1` unless you pass `--host`. To let it run agents, see [Agent setup](#agent-setup).
+Plain HTTP is for trusted networks only: use [HTTPS or an SSH tunnel](#security-model) otherwise.
+
+### 3. Local machine: connect from inside your clone
+
+Linux / macOS:
+
+```bash
+cd ~/dev/my-app
+export RCA_TOKEN='<the same token>'
+rca init --server-url http://192.168.1.100:8765
+```
+
+Windows (PowerShell):
 
 ```powershell
 Set-Location C:\dev\my-app
-rca init --server-url http://192.168.1.100:8765 --token '<shared-token>'
-rca
+$env:RCA_TOKEN = '<the same token>'
+rca init --server-url http://192.168.1.100:8765
 ```
 
-Client initialization does **not** need `--project`. It validates the local Git
-repository, connects to the running server, discovers its project name, and saves
-the local Git root and connection configuration. It does not clone a repository
-or apply files. Authentication or discovery failures do not write configuration.
-The local clone may have a different folder name from the server's project.
+`rca init` on the client validates your local Git repository, contacts the server, discovers its project name
+and saves the connection. It does not clone anything or write any project file. The local folder may have a
+different name from the server's project. If initialization cannot authenticate or discover the project, no
+configuration is written.
 
-If connection settings are already provided by configuration or environment,
-plain `rca init` is sufficient:
+### 4. Check, then work
 
-```powershell
-$env:RCA_SERVER_URL = 'http://192.168.1.100:8765'
-$env:RCA_TOKEN = '<shared-token>'
-rca init
-rca
+```bash
+rca doctor        # every line should be "ok"; a failing line says how to fix it
+rca               # opens the interactive session
 ```
 
-The server's project is selected automatically on every client connection. The
-first prompt already contains its name:
+If `RCA_SERVER_URL` and `RCA_TOKEN` are already set in your environment, `rca init` needs no options.
+
+## Daily workflow
+
+The loop is: **run** an agent on the remote machine → **review** what changed → **pull** it into your clone →
+commit **locally** with Git.
 
 ```text
-my-app > /status
-my-app > /help
-my-app > /projects
-Available projects:
+my-app > /run "Implement the next task from the plan, run the tests and fix failures"
+[remote] job 7a48bc282522400a81813eec2a3890f3  agent=copilot  timeout=1800s
+... the agent's output streams here ...
+[remote] completed · 2 modified, 1 added, 0 deleted · snapshot 9c1e0a2b
+Next: /pull
 
-  my-app
-my-app > /fetch --dry-run
-my-app > /fetch
-Apply these changes? [y/N]: y
+my-app > /status
+[remote] 3 pending change(s) on 'my-app', branch main (1.2 KiB)
+  M  app.py        in sync
+  A  service.py    missing locally
+  M  tests.py      missing locally
+[local] 1 of 3 present. Run /pull to bring the rest.
+
+my-app > /pull --dry-run
+... the list of changes ...
+[local] would apply 2 change(s), 0 conflicts. Nothing written.
+
+my-app > /pull
+... the list of changes ...
+Apply 2 change(s) to your LOCAL working tree? [y/N]: y
+[local] applied 2 change(s). Review with git diff, then commit locally with git.
+
+my-app > /checkpoint -m "Add service"      # optional: save a commit on the server
+Commit 3 file(s) in the REMOTE server repository? [y/N]: y
+[remote] committed a83fb35 on main (3 file(s)). Nothing was pushed.
+
 my-app > /exit
 ```
 
-Use HTTP only on a trusted network or through an SSH tunnel. For HTTPS, the server
-supports `--tls-cert` / `--tls-key`; clients support `--ca-cert`.
+The transcript is illustrative: sizes and ids are made up. The prompt shows the server's project name. Output and
+prompts always say which side they affect:
+`[remote]` lines describe the server, `[local]` lines your clone. Colors are off when `NO_COLOR` is set or
+when output is not a terminal.
 
-## Commands
+Ctrl+C stops *displaying* a job and returns to the prompt; it does **not** cancel the remote job. Reconnect
+with `/logs <id> --follow`, or stop it with `/cancel <id>`. A job id may be shortened to any unique prefix of at
+least four characters (`/jobs` prints the first twelve).
 
-| Command | Behavior |
-|---|---|
-| `/help [command]` | Usage, descriptions, and examples from registered command classes |
-| `/projects` | List containing the server's single project name, never a remote filesystem path |
-| `/cd [project]` | Disabled: prints a notice without changing the project or local destination |
-| `/status [--no-untracked]` | Inspect remote working-tree changes |
-| `/fetch [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | Preview and apply checksum-verified, conflict-aware, transactional synchronization |
-| `/commit -m "message" [--author "Name <email>"] [--yes \| -y]` | Commit already fetched remote changes in the server's local repository; never pushes |
-| `/copilot --prompt "task" [--timeout seconds] [--model name] [--dry-run] [--idempotency-key key]` | Run or preview a remote Copilot job |
-| `/jobs` | List jobs in the current server process |
-| `/job <id>` | Reconnect to a job and replay its output |
-| `/cancel <id>` | Request cancellation |
-| `/exit` | Close the client |
+### Committing: `/checkpoint` versus `git commit`
 
-Ctrl+C stops displaying a job and returns to the prompt; it does not cancel the
-remote job. Use `/cancel <id>` to cancel it. EOF or `/exit` closes the session.
+`/checkpoint` commits **on the remote server**, on its current branch, and never pushes. Your local clone is
+not touched; to commit locally use plain `git commit` in your clone. (`/commit` is intentionally unavailable
+because the name suggested the wrong machine; it exits with code 2 and points to both options.)
 
-For automation, put connection options **before** the subcommand. The remote
-project name is discovered automatically; an optional explicit name must match it:
+To make sure you checkpoint exactly what you reviewed:
+
+- The client takes a fresh remote snapshot and refuses to continue unless every remote change is already in
+  your local project (run `/pull` first).
+- The server re-checks that its HEAD and changed files still match that snapshot, and rejects the checkpoint
+  if anything changed in between.
+- Checkpoints are rejected while a job is running, and no job can start while a checkpoint is in progress.
+- Only the verified paths are committed (`git commit --only`).
+
+The server's Git identity is used by default; if none is configured, pass `--author "Name <email>"`.
+Repository hooks run normally; if a hook rejects the commit, the verified paths stay staged on the server and
+nothing is committed. Undo on the server with Git (for example `git reset --soft HEAD~1`).
+
+### The same thing in scripts
+
+Every slash command has an identical `rca` subcommand with the same flags and the same exit codes. Put
+connection options **before** the subcommand:
 
 ```bash
-rca --server http://localhost:8765 projects
-rca --server http://localhost:8765 status
-rca --server http://localhost:8765 fetch --dry-run
-rca --server http://localhost:8765 fetch --yes
-rca --server http://localhost:8765 copilot --prompt "Implement the next task" --dry-run
-rca --server http://localhost:8765 commit -m "Implement the next task" --yes
+rca --server http://192.168.1.100:8765 status
+rca run "Implement the next task" --dry-run
+rca jobs
+rca logs 7a48 --follow
+rca pull --dry-run
+rca pull --yes
+rca checkpoint -m "Implement the next task" --yes
 ```
 
-### Saving remote work with `/commit`
+Exit codes: `0` ok · `1` command failed · `2` usage or configuration error · `3` server unreachable or token
+rejected · `4` pull blocked by conflicts · `5` job failed · `6` job timed out · `7` job cancelled ·
+`130` interrupted.
 
-The typical loop requires no SSH session on the server:
+## Command reference
 
-```text
-my-app > /copilot --prompt "Implement the login page"
-my-app > /fetch                  # review and copy the remote changes locally
-my-app > /commit -m "Add login page"
-```
+The same names work in the session (`/pull`) and on the command line (`rca pull`). Type `/help` for the list
+and `/help <command>` for details.
 
-`/commit` creates a commit in the server repository on its current branch and
-never pushes. To guarantee you commit exactly what you reviewed:
+| Command | Side | What it does |
+|---|---|---|
+| `/help [command] [--all]` | — | Commands grouped as Session / Inspect / Run / Sync / Remote Git. `--all` adds deprecated and reserved names. |
+| `/info` | — | Connection (URL, TLS state), client/server/API versions, server start time, project, local path, agent readiness, limits. |
+| `/doctor [--json]` | both | Ordered health checks with a fix for each problem. See [Troubleshooting](#troubleshooting). |
+| `/projects` | remote (read) | List the projects the server exposes (one today). |
+| `/use [project]` | session | Confirm the project to work on. With one project it confirms it; another name is an error. |
+| `/status [--no-untracked]` | remote + local (read) | Remote changes (M/A/D/R) and whether each is `in sync`, `missing locally` or `differs locally`. |
+| `/run "task"` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. `--dry-run` checks the agent but does not run it. |
+| `/jobs [id]` | remote (read) | Without an id: list jobs (id, status, age, agent, changed files). With an id: details (exit code, timings, snapshot, error). |
+| `/logs <id> [--follow]` | remote (read) | Replay a job's output from the start; `--follow` keeps streaming until it ends. Safe to repeat after a disconnect. |
+| `/cancel <id>` | remote | Ask the server to stop a running job. |
+| `/pull [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | **local** (write) | Preview, confirm and apply the remote changes to your working tree transactionally. Never touches your index or HEAD. |
+| `/checkpoint -m "msg" [--author "Name <email>"] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository. Never pushes. |
+| `/exit` (`/quit`) | — | Close the session. |
 
-- The client takes a fresh remote snapshot and refuses to continue unless every
-  remote change is already present in the local project (run `/fetch` first).
-- The server re-checks that its HEAD and changed files still match that snapshot,
-  and rejects the commit if anything changed in between.
-- Commits are rejected while a Copilot job is running, and no job can start while
-  a commit is in progress.
-- Only the verified paths are committed (`git commit --only`); files the
-  synchronization could not transfer (listed as skipped) are not committed.
+Option rules are the same everywhere: unknown, repeated or valueless options are rejected. A task that begins with
+a dash is written `/run --prompt "-fix the bug"` (in the session, `/run -- "-fix the bug"` also works). `/pull --dry-run` never writes anything; `--yes` skips the confirmation but **not** the
+conflict checks; `--force` overwrites conflicting files after backing them up; `--skip-conflicts` applies only
+the non-conflicting changes.
 
-The server's Git identity is used by default. If none is configured, pass
-`--author "Name <email>"` (used as both author and committer). Repository hooks
-run normally; if a hook or Git rejects the commit, the verified paths remain
-staged on the server and nothing is committed. The local clone is not committed:
-its HEAD stays where it was and the fetched files remain local modifications.
-Undo a remote commit with Git on the server (for example `git reset --soft HEAD~1`).
+`rca config` prints the effective configuration with the token masked (`--show-token` reveals it).
 
-Use `RCA_TOKEN` for authentication. The local destination defaults to the current
-directory when no `client.project` is configured. A root-level `--project` option
-can override that local destination; it does not select a remote project.
+Deprecated names still work in 3.x, print one line on stderr and are removed in 4.0: see
+[Migration from 2.x](#migration-from-2x).
+
+### How a pull works
+
+1. The server inspects Git status and builds a snapshot of modified, added, deleted, renamed and (optionally)
+   untracked files.
+2. The client validates paths, checksums, file modes and symlink targets.
+3. It compares your local content with the snapshot's base content to detect conflicts.
+4. `/pull` previews the changes and asks for confirmation.
+5. Application is transactional: replaced files are backed up under `.git/rca/backups` and everything is
+   rolled back if a step fails.
+
+Different local and remote HEAD commits produce a warning; conflicts are still evaluated per file. Nothing is
+synchronized in the background.
 
 ## Configuration
 
-`rca init` creates the user configuration:
-`%APPDATA%\remote-code-assistant\config.toml` on Windows, or
-`$XDG_CONFIG_HOME/remote-code-assistant/config.toml` (default
-`~/.config/remote-code-assistant/config.toml`) elsewhere.
+`rca init` writes the user configuration to `%APPDATA%\remote-code-assistant\config.toml` on Windows, or
+`$XDG_CONFIG_HOME/remote-code-assistant/config.toml` (default `~/.config/remote-code-assistant/config.toml`)
+elsewhere. `rca init --local` writes `remote-code-assistant.toml` in the current directory, `--path` chooses
+another file and `--force` permits replacing one. `rca config` shows the result.
 
-`rca init --local` writes `remote-code-assistant.toml` in the current directory;
-`--path` chooses another location and `--force` permits replacement.
-`rca config` displays effective configuration with the token masked.
+Server file (remote machine):
 
 ```toml
 [server]
-project = "/opt/projects/my-app"
+project = "/opt/projects/my-app"   # the single repository exposed
 host = "127.0.0.1"
 port = 8765
-
-[client]
-server_url = "http://192.168.1.100:8765"
-project = "C:\\dev\\my-app"
-timeout = 120.0
-verify_tls = true
+# tls_cert, tls_key, max_request_bytes, max_file_bytes, max_total_bytes
 
 [security]
-# Prefer RCA_TOKEN rather than storing or sharing this file.
+# Prefer RCA_TOKEN over storing the token here.
 
 [copilot]
 enabled = false
-runtime = "docker"
+runtime = "docker"                  # or "host" (no isolation)
 executable = "copilot"
 image = "rca-copilot:latest"
 timeout = 1800
 max_timeout = 3600
 allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
+# max_output_bytes, max_workspace_bytes, max_file_bytes, max_jobs
 ```
 
-The server and client configurations normally live on different machines.
-`server.project` is the remote repository; `client.project` is the local clone.
-Client initialization leaves the server repository setting unchanged.
-Client setup requires the server's shared token, not a newly generated token.
-Server setup (without a server URL) generates a token if none is supplied.
+Client file (local machine):
 
-Precedence: command options > `RCA_*` environment > legacy `GIT_SYNC_*`
-environment > configuration > defaults. Supported variables include `RCA_TOKEN`,
-`RCA_SERVER_URL`, `RCA_SERVER_HOST`, `RCA_SERVER_PORT`, `RCA_SERVER_PROJECT`,
-`RCA_CLIENT_PROJECT`, and section/key names such as `RCA_CLIENT_TIMEOUT`.
+```toml
+[client]
+server_url = "http://192.168.1.100:8765"
+project = "C:\\dev\\my-app"          # your local clone (defaults to the current directory)
+timeout = 120.0
+verify_tls = true
+# ca_cert
+```
 
-Discovery checks `--config`, `RCA_CONFIG`, the local RCA file, then the user RCA
-file. If none is found, the legacy locations are used (`GIT_SYNC_CONFIG`,
-`./git-sync.toml`, the user `git-sync/config.toml`). Legacy `[producer]` /
-`[consumer]` sections, the `producer_url` key and `GIT_SYNC_*` environment variables
-remain readable without rewriting them, but each one that is used prints a
-deprecation warning naming its replacement; support ends in 4.0. Do not mix old
-and new names for one section.
+Rules:
 
-## Remote Copilot
+- Precedence: command-line options > `RCA_*` environment > file > defaults. Variable names are
+  `RCA_TOKEN`, `RCA_SERVER_URL`, and `RCA_<SECTION>_<KEY>` such as `RCA_SERVER_PORT`, `RCA_CLIENT_TIMEOUT`,
+  `RCA_COPILOT_ENABLED`.
+- Discovery order for the file: `--config`, `RCA_CONFIG`, `remote-code-assistant.toml` in the current
+  directory, then the user file.
+- The token comes from `RCA_TOKEN` or `--token` at run time, or from a file written by `rca init` (readable by
+  you only). It is masked in `rca config`, logs and job output. Prefer the environment variable on shared
+  machines.
+- Keep configuration and TLS files **outside** the exposed repository.
+- `server.project` is the remote repository and `client.project` is the local clone; the two files normally
+  live on different machines.
+- Legacy 2.x configuration (`[producer]` / `[consumer]` sections, `producer_url`, `GIT_SYNC_*` variables,
+  `git-sync.toml`) still loads, prints one deprecation warning per item naming its replacement, and stops
+  working in 4.0. Do not mix old and new names for one section.
 
-Execution is **disabled by default**. The server administrator chooses
-`copilot.runtime = "docker"` (the default) or `"host"`; clients cannot select
-the runtime in an execution request.
+## Agent setup
 
-### Host runtime: browser and enterprise authentication
+Execution is **disabled by default**. The server administrator enables it and chooses the runtime; clients cannot
+choose or change it. Setup details, limits and the design note are in [docs/agents.md](docs/agents.md).
+Short version:
 
-Host mode runs the installed CLI **directly in the server repository**, using
-the server account's existing Copilot profile and OS credential store. Docker
-and a personal access token are not required.
+**Docker runtime (default, recommended).** Build the image once on the remote machine, enable the feature and
+give the server a fine-grained GitHub token with the *Copilot Requests* permission:
 
-First log in interactively on the server, as the **same OS account** that will
-run RCA, and complete the browser authentication:
+```bash
+docker build -t rca-copilot:latest docker/copilot
+export RCA_COPILOT_ENABLED=true
+export COPILOT_GITHUB_TOKEN='<copilot-token>'
+rca server --host 0.0.0.0
+```
+
+```powershell
+docker build -t rca-copilot:latest docker/copilot
+$env:RCA_COPILOT_ENABLED = 'true'
+$env:COPILOT_GITHUB_TOKEN = '<copilot-token>'
+rca server --host 0.0.0.0
+```
+
+**Host runtime (explicit opt-in, no isolation).** Runs the installed CLI directly in the server repository
+with the server account's own Copilot login:
+
+```bash
+copilot login                        # once, as the account that runs the server
+export RCA_COPILOT_ENABLED=true
+rca server --copilot-runtime host
+```
 
 ```powershell
 copilot login
 $env:RCA_COPILOT_ENABLED = 'true'
-$env:RCA_COPILOT_RUNTIME = 'host'
-rca server --project C:\dev\my-app
+rca server --copilot-runtime host
 ```
 
-On Linux, use `export RCA_COPILOT_ENABLED=true` and
-`export RCA_COPILOT_RUNTIME=host` after logging in. Alternatively configure:
+Then, from the client, run `/doctor` (the *Agent* line must be `ok`) and try
+`/run "Inspect the project" --dry-run` before running a real task.
 
-```toml
-[copilot]
-enabled = true
-runtime = "host"
-executable = "copilot"
-```
+## Security model
 
-`rca server --copilot-runtime host` overrides the configured runtime.
-`--copilot-executable` or `RCA_COPILOT_EXECUTABLE` can select a native executable
-by name or full path. Windows `.cmd`, `.bat`, and `.ps1` wrappers are rejected
-to avoid shell interpretation of prompts; use the official native
-`copilot.exe` or the native VS Code CLI shim.
+- **One shared bearer token**, compared in constant time. Whoever holds it can read the exposed repository and
+  start agent jobs, so treat it as remote code execution on the server account.
+- **Use HTTPS or an SSH tunnel outside a trusted network.** HTTPS: `rca server --tls-cert cert.pem --tls-key
+  key.pem` and `rca --ca-cert ca.pem …` on the client (the certificate must match the host name). SSH tunnel:
+  `ssh -L 8765:127.0.0.1:8765 user@remote-host`, then point the client at `http://127.0.0.1:8765`.
+  `/doctor` warns about plain HTTP to a non-loopback host and about `--insecure`.
+- **Docker is not a hardened multi-tenant sandbox; host mode is not isolated at all**; agent tool allowlists
+  are not a security boundary; secret redaction only catches literal token text.
+- **Applying files on your machine** validates paths (no traversal, no writes into `.git`, no symlinked
+  directories), checks checksums and conflicts, and never executes received code.
 
-RCA preserves `HOME`, `USERPROFILE`, `COPILOT_HOME`, and the account's
-credential-store access. A Windows service or another OS account does not
-automatically share an interactive user's login. Tokens in
-`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` take precedence over cached
-browser credentials; unset these in the server shell if browser login is
-intended. Login and renewal are manual server-side operations, not HTTP
-endpoints. An expired login or enterprise policy restriction is reported by
-the CLI as a failed job.
-
-**Host mode is not isolated.** Copilot and its tools have the server account's
-filesystem, credentials, Git, and network permissions. Use a dedicated
-non-administrator account, trusted clients, and a restricted tool allowlist.
-RCA removes `RCA_*` and `GIT_SYNC_*` environment variables from the child
-process, but this does not protect credentials stored in files or the account
-profile. Browser/credential-store secrets cannot be redacted reliably.
-
-Edits happen immediately in the repository, including ignored files; there is
-no staging copy, conflict guard, transactional apply, or rollback. Git history
-and linked worktrees are available. Partial edits remain after failure,
-timeout, or cancellation. Job snapshots and explicit `/fetch` still work.
-Workspace size limits and Docker resource limits do not apply in host mode.
-Cancellation kills the process group on POSIX, or the process tree using
-`taskkill /PID /T /F` on Windows while the parent is alive. Background or
-detached processes, especially after the parent exits, can escape this cleanup;
-host mode is not process containment.
-
-### Docker runtime (default)
-
-On the remote machine, install Docker with
-a local Linux-container daemon and build the supplied image:
-
-```bash
-docker build -t rca-copilot:latest docker/copilot
-```
-
-The image installs Copilot CLI 1.0.114 using the official npm package. An
-administrator can provide another trusted image via `copilot.image`; it must
-contain `copilot` on `PATH`. RCA checks its `--version` and `--help` inside
-Docker before every job and reports missing required flags. Docker Desktop on
-Windows must use Linux containers. On Linux, run the server as a non-root user
-who can access the local Docker daemon. Remote Docker daemons are rejected.
-
-Enable the feature on the server and supply a fine-grained GitHub token with
-the **Copilot Requests** permission through the server environment, not the
-client or configuration file:
-
-```powershell
-$env:RCA_COPILOT_ENABLED = 'true'
-$env:COPILOT_GITHUB_TOKEN = '<copilot-token>'
-rca server --project C:\dev\my-app
-```
-
-For Linux use `export RCA_COPILOT_ENABLED=true` and
-`export COPILOT_GITHUB_TOKEN='<copilot-token>'`. Keep server configuration and
-TLS files outside the project. A GitHub Copilot subscription is required. See GitHub's
-[installation](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
-and [authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
-guides for Copilot CLI.
-
-From the client, try `/copilot --prompt "Inspect the project" --dry-run` first.
-The dry run verifies CLI capabilities but does not execute the prompt or need a
-Copilot token. Remove `--dry-run` to run a task. Output is displayed as it
-arrives; `/job <id>` reconnects and replays output. The printed request key can
-be supplied as `--idempotency-key` when retrying an uncertain submission.
-Jobs, keys, and logs are in memory until the server restarts; the default limit
-is 1,000 jobs per server run. Snapshots use the existing bounded TTL cache.
-The execution timeout starts when the process is launched; capability
-inspection and workspace preparation can take additional time.
-
-The server runs one job per project at a time. In Docker mode it copies the project into a
-temporary workspace, excluding `.git`, and runs Copilot there with a read-only
-container root, a non-root user, dropped capabilities, and no privilege
-escalation. Git metadata is unavailable in the workspace; commands requiring
-Git history or index access will not work there. Repositories whose Git
-metadata is outside the project directory (such as linked worktrees) are not
-supported for execution, and hard-linked project files are rejected. After the process ends,
-Git-ignored changes are discarded and other changes are checked against the
-original project state and applied transactionally. A concurrent change to an
-affected file detected before application causes the whole application to fail.
-Avoid concurrent writers while results are being applied. Partial edits from a
-cancelled or failed job may still be applied and are visible via `/fetch`.
-No changes are fetched to the local machine automatically.
-
-The administrator can set `copilot.allowed_tools` to a comma-separated list of
-Copilot permission rules and configure `timeout`, `max_timeout`,
-`max_output_bytes`, `max_file_bytes`, `max_workspace_bytes`, and `max_jobs` in
-`[copilot]` (or use corresponding `RCA_COPILOT_*` variables). Workspace limits
-apply only to Docker and are checked when preparing and collecting the
-workspace, not a live disk quota.
-Output beyond the limit is truncated. CLI permission rules are not a security
-boundary: an allowed shell command may launch other commands.
-
-**Security:** the temporary workspace includes ignored project files, which the
-agent can read. Do not place server credentials or sensitive files in the
-project. Copilot and permitted tools may send project content over the network.
-Only the Copilot token is passed to the container; literal occurrences of that
-token are redacted from captured output, but encoded or transformed secrets
-cannot be reliably redacted. The Docker network allows outbound and local
-network access; protect host services, never expose the Docker API over TCP, and
-use an external network firewall where needed. Docker alone is not a hardened
-multi-tenant sandbox. A forced server termination can leave a container running;
-stop the corresponding `rca-<job-id>` container manually.
-
-## How synchronization works
-
-1. The server inspects Git status and builds a consistent snapshot of modified,
-   added, deleted, renamed, and optionally untracked files.
-2. The client validates paths, checksums, file modes, and symlink targets.
-3. It compares local content with the snapshot's base content to detect conflicts.
-4. `/fetch` previews changes and asks for confirmation. `--dry-run` never writes;
-   `--yes` bypasses confirmation, not conflict checks.
-5. Application is transactional. `--force` backs up replaced files;
-   `--skip-conflicts` applies only non-conflicting changes.
-
-There is no continuous/background synchronization. `/fetch` never modifies the
-local Git index or HEAD; only `/commit` writes to the server repository's index
-and history. Backups are written to `.git/rca/backups` (releases before 3.0 used
-`.git/git-sync/backups`; backups already there are left untouched).
-Different local and remote HEAD commits produce a warning; conflicts are still
-evaluated per file.
-
-## HTTP interface and safety
-
-- `GET /health`: service health.
-- `GET /api/v1/projects`: authenticated single-project discovery.
-- `GET /api/v1/status`: authenticated working-tree status.
-- `POST /api/v1/changes`: authenticated snapshot creation.
-- `GET /api/v1/changes/{change_id}`: authenticated cached snapshot retrieval.
-- `POST /api/v1/agents/copilot/execute`: create an idempotent agent job.
-- `GET /api/v1/jobs`, `GET /api/v1/jobs/{job_id}`: list or inspect jobs.
-- `GET /api/v1/jobs/{job_id}/logs?offset=N`: replay or poll output.
-- `POST /api/v1/jobs/{job_id}/cancel`: request cancellation.
-- `POST /api/v1/commit`: commit a verified set of changed files on the server
-  (409 if the working tree changed since the snapshot or a job is running).
-
-Status and snapshot requests carry the discovered name as a `project` query
-parameter. The server rejects other names; there is no shared mutable selection
-between clients. Existing synchronization HTTP endpoints remain compatible.
-
-All data endpoints require the shared bearer token. The server limits request,
-individual file, and total snapshot sizes. Synchronization reads only files
-reported by Git inside its repository. Received paths cannot write into `.git`
-or traverse symlinked directories; synchronization never executes received code.
-
-Plain HTTP exposes code and tokens to anyone on the network path. Prefer HTTPS
-or an SSH tunnel, stop the server when not needed, and rotate exposed tokens on
-both machines.
-
-## Platform behavior and limitations
-
-- Paths on the wire are relative to the Git root, with `/` separators.
-- Conflict detection uses Git clean filters to account for CRLF checkouts.
-  Received files are written byte-for-byte.
-- Executable modes are applied on POSIX; Windows keeps Git's tracked mode.
-- Symlinks are created when permitted, otherwise link text is written with a warning.
-- Unsafe Windows names are rejected; case-only renames are supported.
-- Snapshots are JSON with base64 content held in memory, not intended for multi-GiB transfers.
-- Submodules, nested repositories, and Git LFS objects are not expanded.
-- Partial/hunk merging, timestamps, and permissions other than the executable bit
-  are not transferred.
+The full threat model and the controls behind these points are in [docs/security.md](docs/security.md);
+to report a vulnerability see [SECURITY.md](SECURITY.md).
 
 ## Troubleshooting
 
-| Symptom | Fix |
+Run `rca doctor` first: each failing check prints the fix below.
+
+| Symptom (`/doctor` check) | Fix |
 |---|---|
-| Cannot reach server | Check bind address, URL, port, and firewall; try `curl http://HOST:8765/health`. |
-| Server rejected the token | Set the same `RCA_TOKEN` on both machines. |
-| Server URL is not configured | Set `RCA_SERVER_URL` or run `rca init --server-url URL --token TOKEN`. |
-| Not inside a Git working tree | Enter your existing local clone before client initialization or `/fetch`. |
-| Conflicts / nothing applied | Commit or stash local edits, or choose `/fetch --skip-conflicts` or `/fetch --force`. |
-| Server working tree kept changing | Wait for writers/builds to finish or ignore generated files. |
-| Snapshot exceeds limits | Adjust `server.max_file_bytes` / `server.max_total_bytes`, or ignore large generated files. |
-| HTTPS certificate errors | Supply the server CA certificate with `--ca-cert`; its SAN must match the host. |
+| *Server reachable* fails: cannot reach server | Is `rca server` running? Check the URL and port, the server's `--host` bind address and any firewall. Try `curl http://HOST:8765/health`. |
+| *Server reachable* fails: address answers but is not a server of this version | Check the URL; make sure it is an RCA server. |
+| *Server reachable* fails: no server URL is configured | `rca --server URL …`, set `RCA_SERVER_URL`, or run `rca init --server-url URL`. |
+| *Token accepted* fails | Use the same `RCA_TOKEN` on both machines. A server started without a token prints a one-time token at startup. |
+| *Transport security* warns | Serve over HTTPS (`--tls-cert`/`--tls-key`, client `--ca-cert` for a private CA) or use an SSH tunnel. |
+| *Versions compatible* warns or fails | Upgrade the older side (update the checkout and run `pip install -U .`, or install the newer wheel). A different API or major version fails; a different minor version only warns. |
+| *Local Git working tree* fails | `cd` into your local clone, or pass `--project PATH` (`client.project` in the file). |
+| *Local Git* fails | Install Git and put `git` on `PATH`. |
+| *Agent* warns: disabled on the server | Enable `[copilot]` on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
+| *Agent* fails: missing options | The Copilot CLI is too old. Docker: rebuild with a newer `--build-arg COPILOT_VERSION`. Host: update the executable. |
+| *Agent* fails: `COPILOT_GITHUB_TOKEN` | Set `COPILOT_GITHUB_TOKEN` in the server's environment and restart the server. |
+| *Agent* fails (host runtime) | Install the native Copilot CLI, run `copilot login` as the account running the server, or set `copilot.executable`. |
+| *Agent* fails (Docker runtime) | Start Docker (Linux containers) and build the image: `docker build -t rca-copilot:latest docker/copilot`. |
+| *Old backups* note | Backups from a 2.x pull remain in `.git/git-sync/backups`; nothing reads them any more. Delete them when you no longer need them. |
+| `/pull` reports conflicts (exit 4), nothing applied | Commit or stash local edits, or use `/pull --skip-conflicts` or `/pull --force` (backs up replaced files first). |
+| Server working tree kept changing | Wait for writers and builds to finish, or ignore generated files. |
+| Snapshot exceeds limits | Raise `server.max_file_bytes` / `server.max_total_bytes`, or ignore large generated files. |
+| HTTPS certificate errors | Give the client the server's CA certificate with `--ca-cert`; its subject alternative name must match the host. |
+| `/commit` says it is not available | Use `/checkpoint -m "…"` (remote commit) or `git commit` (local). |
+| Job history is gone | History, keys and logs live in memory and are cleared when the server restarts; `/info` shows the start time. |
+| A job is stuck after a forced server kill | A Docker job can leave a container running: `docker rm -f rca-<job-id>`. |
+| Wrong `rca` runs, or an old entry point fails | Reinstall (`pip install -e .`) so the generated `rca` script matches the package. |
 
-## Extending commands
+## Migration from 2.x
 
-Subclass `Command`, implement `command()`, `documentation()`, and
-`execute(context, arguments)`, then register an instance in `default_registry()`.
-Dispatch and `/help` use the registry automatically.
+| 2.x | 3.x |
+|---|---|
+| `/fetch`, `rca fetch` | `/pull`, `rca pull` (same flags) |
+| `/copilot --prompt "…"`, `rca copilot` | `/run "…"`, `rca run "…"`; the agent is an argument (`--agent copilot`, the default) |
+| `/job <id>`, `rca job` | `/logs <id> --follow`, `rca logs <id> --follow` |
+| `/jobs` | `/jobs` (and `/jobs <id>` for details) |
+| `/cd`, `rca … --project NAME` (selecting a remote project) | `/use`, `rca use` |
+| `/commit -m "…"`, `rca commit` | `/checkpoint -m "…"`, `rca checkpoint`. `/commit` no longer runs (exit 2). Use `git commit` for your clone. |
+| `POST /api/v1/commit` | `POST /api/v1/checkpoint` (the old path still answers, with a `Deprecation` header) |
+| Exit code 3 for conflicts, 4 for server errors | Conflicts are **4**; unreachable server or rejected token is **3** |
+| `.git/git-sync/backups` | `.git/rca/backups` |
+| `[producer]` / `[consumer]`, `producer_url`, `GIT_SYNC_*` | `[server]` / `[client]`, `server_url`, `RCA_*` |
 
-`is_enabled()` defaults to `True`. Override it to disable a command;
-the registry calls `on_disable(context, arguments)` instead of `execute`.
-The default disable hook prints a notice. `/cd` overrides both hooks to explain
-automatic server project selection.
+The old command names, `rca fetch|copilot|job` and `/cd` keep working throughout 3.x, are hidden from `--help`,
+print one line on stderr (for example `/fetch is deprecated; use /pull`) and are removed in 4.0. The wire API
+changes are additive only within `/api/v1`. The internal `git_sync` Python package no longer exists and there
+is no import shim; it was never a public API. Upgrade both machines together:
+update the checkout and run `pip install -U .` (or install the newer wheel), then reinstall if a stale `rca` script
+remains. Your existing configuration files keep working.
+See [CHANGELOG.md](CHANGELOG.md) for every change.
+
+## Roadmap and known limitations
+
+**Known limitations in 3.0** (each has a planned release, nothing here is a regression):
+
+- **One project and one agent per server.** `/projects` and `/use` work for the single project; the API already
+  accepts a project name and reports agents as a list so that adding more later is not breaking.
+- **Plain prompt.** The session uses a basic line prompt: no history file, completion or multi-line editing.
+  Long prompts work through quoted text or `--prompt`.
+- **Log streaming polls** the server every half second. It is reconnect-safe, only less immediate than push.
+- **Jobs, idempotency keys and logs are kept in memory**, one active job per server; they are cleared when the
+  server restarts.
+- **`/status` lists changes by operation** (M/A/D/R) and presence in your tree, not grouped as
+  staged/unstaged/untracked: the server does not report index state yet.
+- Submodules, nested repositories and Git LFS objects are not expanded; partial (hunk) merging, timestamps and
+  permissions other than the executable bit are not transferred. Snapshots are held in memory and are not meant
+  for multi-GiB transfers.
+
+**Roadmap** (planned, none of it is implemented in 3.0):
+
+| Release | Theme | Contents |
+|---|---|---|
+| 3.1 | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
+| 3.2 | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a *local* `/commit`; prompt templates (`/run @implement task=T001`). |
+| 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
+| 3.4 | Multi-project | `[projects.<name>]` registry, per-project locks, local path mapping. |
+| 3.5 | Multi-agent | `[agents.*]` configuration, a redesigned agent interface, a Claude Code adapter. |
+| 4.0 | Cleanup | Removal of the deprecated names, legacy configuration and `/api/v1/commit`. |
+
+Explicitly rejected for now: web UI, database or message broker, continuous sync, server-side push,
+auto-commit, remote shell, plugin marketplace.
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
 python -m pytest
+ruff check src tests
+mypy
 ```
 
-- `src/remote_code_assistant/client/`: HTTP connection, session metadata, REPL, commands.
-- `src/remote_code_assistant/server/`: server CLI and single-project API.
-- `src/remote_code_assistant/sync/`, `git/`, `domain/`, `security/`: the synchronization engine
-  (snapshots, conflict detection, transactional apply), the Git wrapper, shared models and safety helpers.
-- `src/remote_code_assistant/config/`: configuration models, loading and legacy-name compatibility.
-- `tests/`: unit, integration, and real-server CLI tests using temporary repositories.
+- `src/remote_code_assistant/cli/`: Typer entry point, output helpers (side tags, colors, exit codes).
+- `src/remote_code_assistant/client/`: HTTP client, session context, REPL, `doctor.py`, `commands/`.
+- `src/remote_code_assistant/server/`: FastAPI app, job manager, agents and runtimes, capabilities.
+- `src/remote_code_assistant/sync/`, `git/`, `domain/`, `security/`: snapshots, conflict detection,
+  transactional apply, the Git wrapper, shared models and safety helpers.
+- `src/remote_code_assistant/config/`: models, loader and legacy-name compatibility.
+- `tests/`: unit, integration and real-server CLI tests using temporary Git repositories. No test starts a real
+  agent, Docker or the network beyond loopback. Symlink tests skip when the OS does not permit symlinks.
 
-Symlink tests skip automatically when the OS does not permit symlink creation.
-Copilot execution is opt-in and has a different security model from read-only
-synchronization. Contributions and feature requests are welcome.
+The package version is defined once, in `pyproject.toml`, and read from the installed metadata.
+
+### Extending commands
+
+Subclass `Command` (`client/commands/base.py`), implement `command()`, `documentation()` and
+`execute(context, arguments)`, then register an instance in `default_registry()`. Dispatch, `/help`, grouping and
+aliases come from the registry; parse options with `commands.parser.parse`. Override `is_enabled()` and
+`on_disable()` to switch a command off with an explanation.
+
+Contributions and feature requests are welcome.
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).

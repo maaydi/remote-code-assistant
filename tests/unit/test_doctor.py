@@ -205,6 +205,8 @@ def test_version_compatibility(repo, client_version, expected, hint):
     assert hint is None or hint in check.hint
     if expected != "ok" and hint:
         assert check.detail == f"client {client_version}, server {__version__}"
+        assert "pip install -U ." in check.hint
+        assert "remote-code-assistant" not in check.hint  # not published on an index: no `pip install NAME`
 
 
 def test_an_older_client_is_told_to_upgrade_itself(repo):
@@ -216,6 +218,7 @@ def test_an_older_client_is_told_to_upgrade_itself(repo):
 def test_a_different_api_version_is_a_failure(repo):
     check = by_id(diagnose(Server({"/health": {**HEALTH, "api_version": "v2"}}), repo))["version"]
     assert check.status == "fail" and "API v2 vs v1" in check.detail
+    assert "pip install -U ." in check.hint and "remote-code-assistant" not in check.hint
 
 
 # ------------------------------------------------------------------------ 5, 6 git
