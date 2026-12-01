@@ -79,6 +79,9 @@ class SnapshotBuilder:
 
     # ------------------------------------------------------------------ public
     def build(self, include_untracked: bool = True) -> ChangeSet:
+        return self.build_with_state(include_untracked)[0]
+
+    def build_with_state(self, include_untracked: bool = True) -> tuple[ChangeSet, RepoState]:
         for attempt_no in range(1, self.max_attempts + 1):
             before = self.inspector.state(include_untracked)
             attempt = self._collect(before, include_untracked)
@@ -92,7 +95,7 @@ class SnapshotBuilder:
                     files=attempt.files,
                     skipped=attempt.skipped,
                     total_size=sum(f.size or 0 for f in attempt.files),
-                )
+                ), before
             log.warning("working tree changed during snapshot (attempt %d)", attempt_no)
             time.sleep(self.retry_delay)
         raise ConcurrentModificationError(

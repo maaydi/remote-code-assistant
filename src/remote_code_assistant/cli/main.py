@@ -8,6 +8,7 @@ from shlex import join, quote
 from typing import Annotated, Any
 
 import typer
+from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import deprecated, handle_errors, mask_secret, report_deprecations
@@ -27,14 +28,43 @@ from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.authentication import generate_token
 from remote_code_assistant.server.cli import server
 
+
+# Typer's parser context comes from Click or its vendored copy, depending on Typer's version.
+def _reject_duplicate_options(command: TyperCommand | TyperGroup, ctx: Any, args: list[str]) -> None:
+    if ctx.resilient_parsing:
+        return
+    _, _, order = command.make_parser(ctx).parse_args(args[:])
+    seen: set[str] = set()
+    for param in order:
+        if not isinstance(param, TyperOption) or param.multiple or param.count:
+            continue
+        if param.name in seen:
+            ctx.fail(f"duplicate option {param.opts[0]}")
+        if param.name is not None:
+            seen.add(param.name)
+
+
+class UniqueOptionsCommand(TyperCommand):
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        _reject_duplicate_options(self, ctx, args)
+        return super().parse_args(ctx, args)
+
+
+class UniqueOptionsGroup(TyperGroup):
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        _reject_duplicate_options(self, ctx, args)
+        return super().parse_args(ctx, args)
+
+
 app = typer.Typer(
     name="remote-code-assistant",
+    cls=UniqueOptionsGroup,
     help="Remote Code Assistant: run a coding agent on a remote machine, then pull its changes locally.",
     invoke_without_command=True,
     no_args_is_help=False,
     add_completion=False,
 )
-app.command("server")(server)
+app.command("server", cls=UniqueOptionsCommand)(server)
 
 
 def _load(
@@ -78,7 +108,7 @@ def main(
         run_shell(_load(config, ctx.obj["overrides"]))
 
 
-@app.command("init")
+@app.command("init", cls=UniqueOptionsCommand)
 @handle_errors
 def init(
     ctx: typer.Context,
@@ -153,14 +183,14 @@ ProjectArgument = Annotated[
 ]
 
 
-@app.command("info")
+@app.command("info", cls=UniqueOptionsCommand)
 @handle_errors
 def info(ctx: typer.Context) -> None:
     """Show the connection, versions, project and whether the server's agent is ready."""
     _selected_command(ctx, None, "/info")
 
 
-@app.command("doctor")
+@app.command("doctor", cls=UniqueOptionsCommand)
 @handle_errors
 def doctor(
     ctx: typer.Context,
@@ -171,21 +201,21 @@ def doctor(
     run_standalone(_load(ctx.obj["config"], ctx.obj["overrides"]), as_json=as_json)
 
 
-@app.command("projects")
+@app.command("projects", cls=UniqueOptionsCommand)
 @handle_errors
 def projects(ctx: typer.Context) -> None:
     """List the projects the server exposes."""
     _selected_command(ctx, None, "/projects")
 
 
-@app.command("use")
+@app.command("use", cls=UniqueOptionsCommand)
 @handle_errors
 def use(ctx: typer.Context, project: Annotated[str | None, typer.Argument(help="Project name.")] = None) -> None:
     """Confirm the project to work on (a server exposes one in 3.x)."""
     _selected_command(ctx, None, join(["/use", *([project] if project else [])]))
 
 
-@app.command("status")
+@app.command("status", cls=UniqueOptionsCommand)
 @handle_errors
 def status(
     ctx: typer.Context,
@@ -196,7 +226,7 @@ def status(
     _selected_command(ctx, remote_project, join(["/status", *_flags(no_untracked=not untracked)]))
 
 
-@app.command("run")
+@app.command("run", cls=UniqueOptionsCommand)
 @handle_errors
 def run_job(
     ctx: typer.Context,
@@ -221,14 +251,14 @@ def run_job(
     _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run)]))
 
 
-@app.command("jobs")
+@app.command("jobs", cls=UniqueOptionsCommand)
 @handle_errors
 def jobs(ctx: typer.Context, job_id: Annotated[str | None, typer.Argument(help="Show one job.")] = None) -> None:
     """List agent jobs, or show one job's details."""
     _selected_command(ctx, None, join(["/jobs", *([job_id] if job_id else [])]))
 
 
-@app.command("logs")
+@app.command("logs", cls=UniqueOptionsCommand)
 @handle_errors
 def logs(
     ctx: typer.Context,
@@ -239,14 +269,14 @@ def logs(
     _selected_command(ctx, None, join(["/logs", job_id, *_flags(follow=follow)]))
 
 
-@app.command("cancel")
+@app.command("cancel", cls=UniqueOptionsCommand)
 @handle_errors
 def cancel(ctx: typer.Context, job_id: str) -> None:
     """Ask the server to stop a running job."""
     _selected_command(ctx, None, join(["/cancel", job_id]))
 
 
-@app.command("pull")
+@app.command("pull", cls=UniqueOptionsCommand)
 @handle_errors
 def pull(
     ctx: typer.Context,
@@ -262,7 +292,7 @@ def pull(
     _selected_command(ctx, remote_project, join(["/pull", *flags]))
 
 
-@app.command("checkpoint")
+@app.command("checkpoint", cls=UniqueOptionsCommand)
 @handle_errors
 def checkpoint(
     ctx: typer.Context,
@@ -284,7 +314,7 @@ def checkpoint(
 _ACCEPT_ANY_ARGS = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
-@app.command("fetch", hidden=True)
+@app.command("fetch", hidden=True, cls=UniqueOptionsCommand)
 @handle_errors
 def fetch(
     ctx: typer.Context,
@@ -300,7 +330,7 @@ def fetch(
     _selected_command(ctx, remote_project, join(["/fetch", *flags]))
 
 
-@app.command("copilot", hidden=True)
+@app.command("copilot", hidden=True, cls=UniqueOptionsCommand)
 @handle_errors
 def copilot(
     ctx: typer.Context,
@@ -319,7 +349,7 @@ def copilot(
     _selected_command(ctx, remote_project, join([*args, *_flags(dry_run=dry_run)]))
 
 
-@app.command("job", hidden=True)
+@app.command("job", hidden=True, cls=UniqueOptionsCommand)
 @handle_errors
 def job(ctx: typer.Context, job_id: str) -> None:
     """Deprecated: use `rca logs ID --follow`."""
@@ -333,7 +363,7 @@ def commit(ctx: typer.Context) -> None:
     raise ConfigurationError(RESERVED_COMMIT_MESSAGE)  # exit 2, before any config load or network call
 
 
-@app.command("config")
+@app.command("config", cls=UniqueOptionsCommand)
 @handle_errors
 def config_show(
     ctx: typer.Context,

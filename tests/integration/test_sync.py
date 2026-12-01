@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import os
 import socket
 
@@ -126,6 +127,35 @@ def test_force_overwrites_and_keeps_backup(repo_pair, client_factory):
     assert backup.read_text() == "local edit\n"
     assert len(result.overwritten_conflicts) == 1
     assert result.backup_dir.is_relative_to(consumer / ".git")
+
+
+def test_additions_only_pull_keeps_a_transaction_manifest(repo_pair, client_factory):
+    producer, consumer = repo_pair
+    write(producer, "new.txt", "new\n")
+    result = _sync(consumer, client_factory(producer))
+    assert result.applied
+    manifests = list((consumer / ".git" / "rca" / "backups").glob("*/manifest.json"))
+    assert len(manifests) == 1
+    journal = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert [(entry["path"], entry["kind"]) for entry in journal] == [("new.txt", "absent")]
+
+
+def test_manifest_write_failure_rolls_back_pull(repo_pair, client_factory, monkeypatch):
+    from pathlib import Path
+
+    producer, consumer = repo_pair
+    write(producer, "new.txt", "new\n")
+    original = Path.write_text
+
+    def fail_manifest(self, *args, **kwargs):
+        if self.name == "manifest.json":
+            raise OSError("manifest write failed")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_manifest)
+    with pytest.raises(ApplyError, match="all changes rolled back"):
+        _sync(consumer, client_factory(producer))
+    assert not (consumer / "new.txt").exists()
 
 
 def test_identical_local_change_is_not_a_conflict(repo_pair, client_factory):

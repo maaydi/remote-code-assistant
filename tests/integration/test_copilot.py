@@ -1,9 +1,11 @@
+import base64
 import os
 import subprocess
 import sys
 import threading
 import time
 from contextlib import contextmanager
+from urllib.parse import quote
 
 import pytest
 from conftest import TOKEN, FakeAgent, make_service
@@ -95,6 +97,32 @@ def test_job_idempotency_output_redaction_and_snapshot(repo, exit_code, expected
         assert replay["next_offset"] == len(output)
         assert api.get(f"/api/v1/jobs/{job_id}/logs?offset=99999", headers=AUTH).status_code == 400
         assert agent.calls == 1
+
+
+def test_agent_output_redacts_literal_token_but_not_encoded_form(repo):
+    token = "fake-copilot-token/+=1234567890"
+    encoded = [base64.b64encode(token.encode()).decode(), quote(token, safe="")]
+
+    class EchoAgent(FakeAgent):
+        def start(self, job_id, arguments, agent_token, stop):
+            script = f"print({agent_token!r}); print({encoded[0]!r}); print({encoded[1]!r})"
+            self.process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+            return self.process
+
+    service = make_service(repo)
+    manager = JobManager(service, EchoAgent(repo), CopilotSettings(enabled=True), token)
+    with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
+        response = api.post(
+            "/api/v1/agents/copilot/execute", headers=AUTH,
+            json={"project": repo.name, "prompt": "test", "idempotency_key": "redaction"},
+        )
+        assert response.status_code == 202
+        job_id = response.json()["id"]
+        assert wait_job(api, job_id)["status"] == "completed"
+        output = "".join(api.get(f"/api/v1/jobs/{job_id}/logs", headers=AUTH).json()["lines"])
+        assert token not in output
+        assert "[REDACTED]" in output
+        assert all(value in output for value in encoded)  # Encoded secrets are not redacted.
 
 
 @pytest.mark.parametrize("cancel", [True, False])

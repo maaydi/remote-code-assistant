@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from remote_code_assistant.client.commands.info import agent_summary, load_capab
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.config import Settings
-from remote_code_assistant.domain.exceptions import ConfigurationError, RcaError
+from remote_code_assistant.domain.exceptions import EXIT_FAILED, ConfigurationError, RcaError
 from remote_code_assistant.models import ClientMetadata
 
 
@@ -45,7 +46,12 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
         )
 
 
+def _is_interactive() -> bool:
+    return sys.stdin.isatty()
+
+
 def run_shell(settings: Settings) -> None:
+    interactive = _is_interactive()
     with open_context(settings) as context:
         context.connection.health()
         url = context.connection.base_url
@@ -63,10 +69,18 @@ def run_shell(settings: Settings) -> None:
                 typer.echo()
                 break
             except KeyboardInterrupt:
+                if not interactive:
+                    raise
                 typer.echo("\nInterrupted. Type /exit to close the session.")
             except typer.Abort:
+                if not interactive:
+                    raise typer.Exit(EXIT_FAILED) from None
                 typer.echo("Aborted.")
             except typer.Exit as exc:
+                if not interactive:
+                    raise
                 typer.echo(f"Command ended (exit code {exc.exit_code}).")
             except RcaError as exc:
+                if not interactive:
+                    raise
                 error(str(exc))

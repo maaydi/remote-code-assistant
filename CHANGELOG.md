@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- CLI options now reject duplicates, including aliases and combined short flags, like slash commands.
+- A piped session stops at its first command failure and returns the failure's exit code; interactive sessions
+  continue after errors.
+- `/status` groups changes by staged, unstaged, untracked, renamed and deleted, with local presence. Groups can
+  overlap and the summary counts each file once. Older servers continue to display ungrouped status.
+- Pulls containing only new files retain a transaction manifest; failure to write it rolls the pull back.
+- Added a regression test for literal token redaction and its documented encoded-secret limitation.
+
 ## [3.0.0] - 2026-11-27
 
 "Clarity & release-ready".

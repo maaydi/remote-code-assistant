@@ -84,5 +84,9 @@ class AuthenticationError(ServerError):
     exit_code = EXIT_SERVER
 
 
+class ServerNotFoundError(ServerError):
+    """The requested server endpoint or resource does not exist."""
+
+
 class RemoteConcurrentModificationError(ServerError):
     pass

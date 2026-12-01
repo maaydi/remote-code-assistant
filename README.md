@@ -142,9 +142,11 @@ Next: /pull
 
 my-app > /status
 [remote] 3 pending change(s) on 'my-app', branch main (1.2 KiB)
+  Unstaged:
   M  app.py        in sync
-  A  service.py    missing locally
   M  tests.py      missing locally
+  Untracked:
+  A  service.py    missing locally
 [local] 1 of 3 present. Run /pull to bring the rest.
 
 my-app > /pull --dry-run
@@ -210,6 +212,9 @@ Exit codes: `0` ok · `1` command failed · `2` usage or configuration error · 
 rejected · `4` pull blocked by conflicts · `5` job failed · `6` job timed out · `7` job cancelled ·
 `130` interrupted.
 
+When commands are piped into the session, it stops at the first failure and returns that command's exit code.
+Interactive sessions report the error and keep the prompt open.
+
 ## Command reference
 
 The same names work in the session (`/pull`) and on the command line (`rca pull`). Type `/help` for the list
@@ -222,7 +227,7 @@ and `/help <command>` for details.
 | `/doctor [--json]` | both | Ordered health checks with a fix for each problem. See [Troubleshooting](#troubleshooting). |
 | `/projects` | remote (read) | List the projects the server exposes (one today). |
 | `/use [project]` | session | Confirm the project to work on. With one project it confirms it; another name is an error. |
-| `/status [--no-untracked]` | remote + local (read) | Remote changes (M/A/D/R) and whether each is `in sync`, `missing locally` or `differs locally`. |
+| `/status [--no-untracked]` | remote + local (read) | Remote changes grouped by Git state and operation, with local presence (`in sync`, `missing locally` or `differs locally`). |
 | `/run "task"` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. `--dry-run` checks the agent but does not run it. |
 | `/jobs [id]` | remote (read) | Without an id: list jobs (id, status, age, agent, changed files). With an id: details (exit code, timings, snapshot, error). |
 | `/logs <id> [--follow]` | remote (read) | Replay a job's output from the start; `--follow` keeps streaming until it ends. Safe to repeat after a disconnect. |
@@ -236,6 +241,10 @@ a dash is written `/run --prompt "-fix the bug"` (in the session, `/run -- "-fix
 conflict checks; `--force` overwrites conflicting files after backing them up; `--skip-conflicts` applies only
 the non-conflicting changes.
 
+Status groups overlap: a file may appear under both staged and unstaged, and a rename or deletion also appears
+in its Git-state group. The summary counts each file once. Against an older server without grouped status, the
+client displays the original ungrouped list.
+
 `rca config` prints the effective configuration with the token masked (`--show-token` reveals it).
 
 Deprecated names still work in 3.x, print one line on stderr and are removed in 4.0: see
@@ -248,7 +257,7 @@ Deprecated names still work in 3.x, print one line on stderr and are removed in 
 2. The client validates paths, checksums, file modes and symlink targets.
 3. It compares your local content with the snapshot's base content to detect conflicts.
 4. `/pull` previews the changes and asks for confirmation.
-5. Application is transactional: replaced files are backed up under `.git/rca/backups` and everything is
+5. Application is transactional: replaced files and transaction manifests are kept under `.git/rca/backups`, and everything is
    rolled back if a step fails.
 
 Different local and remote HEAD commits produce a warning; conflicts are still evaluated per file. Nothing is
@@ -432,8 +441,6 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 - **Log streaming polls** the server every half second. It is reconnect-safe, only less immediate than push.
 - **Jobs, idempotency keys and logs are kept in memory**, one active job per server; they are cleared when the
   server restarts.
-- **`/status` lists changes by operation** (M/A/D/R) and presence in your tree, not grouped as
-  staged/unstaged/untracked: the server does not report index state yet.
 - Submodules, nested repositories and Git LFS objects are not expanded; partial (hunk) merging, timestamps and
   permissions other than the executable bit are not transferred. Snapshots are held in memory and are not meant
   for multi-GiB transfers.

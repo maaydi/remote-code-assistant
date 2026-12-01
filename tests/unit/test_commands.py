@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 import typer
-from conftest import TOKEN, make_service
+from conftest import TOKEN, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant import __version__
@@ -190,6 +190,15 @@ def test_quit_is_a_silent_synonym_of_exit(context, capsys):
     run_line(context, "/quit")
     assert context.running is False
     assert capsys.readouterr().err == ""
+
+
+def test_status_falls_back_to_ungrouped_output_for_an_older_server(session, repo, monkeypatch, capsys):
+    write(repo, "new.txt", "new\n")
+    monkeypatch.setattr(session.connection, "detailed_status", lambda **kwargs: None)
+    run_line(session, "/status")
+    out = capsys.readouterr().out
+    assert "new.txt" in out and "in sync" in out
+    assert "Untracked:" not in out
 
 
 # -------------------------------------------------------------- reserved /commit

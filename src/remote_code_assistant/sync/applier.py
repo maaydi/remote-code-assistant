@@ -95,6 +95,9 @@ class FileApplier:
                 else:
                     self._commit_write(staged[action.path], target)
                 result.written.append(action.path)
+            if journal:
+                manifest = [e.__dict__ for e in journal]
+                (txn_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         except (Exception, KeyboardInterrupt) as exc:
             log.error("apply failed, rolling back: %s", exc)
             errors = self._rollback(journal, created_dirs)
@@ -109,10 +112,9 @@ class FileApplier:
             raise ApplyError(f"failed to apply the snapshot, all changes rolled back: {exc}") from exc
 
         shutil.rmtree(staging_dir, ignore_errors=True)
-        if any(e.kind != "absent" for e in journal):
-            manifest = [e.__dict__ for e in journal]
-            (txn_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-            result.backup_dir = txn_dir
+        if journal:
+            if any(e.kind != "absent" for e in journal):
+                result.backup_dir = txn_dir
         else:
             shutil.rmtree(txn_dir, ignore_errors=True)
         self._prune_old_backups()

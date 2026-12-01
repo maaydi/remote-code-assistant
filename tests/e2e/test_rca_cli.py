@@ -70,15 +70,15 @@ def _changes(remote):
     git(remote, "mv", "src/api/old_route.py", "src/api/new_route.py")
 
 
-def test_shell_preview_decline_and_recover_from_unknown_command(live_rca):
+def test_shell_preview_decline_and_recover_from_unknown_command(live_rca, monkeypatch):
+    monkeypatch.setattr("remote_code_assistant.client.shell._is_interactive", lambda: True)
     remote, local, url = live_rca
     _changes(remote)
     before = tree_snapshot(local)
-    result = runner.invoke(
-        app,
-        _options(local, url),
-        input=("/help\n/projects\n/status\n/pull --dry-run\n/pull\nn\n/not-a-command\n/help pull\n/exit\n"),
-    )
+    result = runner.invoke(app, _options(local, url), input=(
+        "/help\n/projects\n/status\n/pull --dry-run\n"
+        "/pull\nn\n/not-a-command\n/help pull\n/exit\n"
+    ))
     assert result.exit_code == 0, result.output
     assert "my-app >" in result.output
     assert "[local] would apply 4 change(s), 0 conflicts. Nothing written." in result.output
@@ -90,13 +90,16 @@ def test_shell_preview_decline_and_recover_from_unknown_command(live_rca):
     assert tree_snapshot(local) == before
 
 
-def test_shell_blocks_conflicts_then_force_applies_git_changes(live_rca):
+def test_shell_blocks_conflicts_then_force_applies_git_changes(live_rca, monkeypatch):
+    monkeypatch.setattr("remote_code_assistant.client.shell._is_interactive", lambda: True)
     remote, local, url = live_rca
     _changes(remote)
     write(local, "README.md", "local edit\n")
     index = (local / ".git" / "index").read_bytes()
     head = git(local, "rev-parse", "HEAD")
-    result = runner.invoke(app, _options(local, url), input=("/pull --yes\n/pull --force\ny\n/exit\n"))
+    result = runner.invoke(app, _options(local, url), input=(
+        "/pull --yes\n/pull --force\ny\n/exit\n"
+    ))
     assert result.exit_code == 0, result.output
     assert "Nothing was applied" in result.output
     assert "Backup of replaced files" in result.output
@@ -130,6 +133,7 @@ def test_deprecated_cli_fetch_still_pulls_and_says_so(live_rca):
 
 @pytest.mark.parametrize("use_environment", [False, True])
 def test_client_init_discovers_project_and_pulls_into_current_clone(live_rca, monkeypatch, use_environment):
+    monkeypatch.setattr("remote_code_assistant.client.shell._is_interactive", lambda: True)
     remote, local, url = live_rca
     _changes(remote)
     monkeypatch.chdir(local / "src" if use_environment else local)
@@ -162,19 +166,9 @@ def test_init_authentication_failure_does_not_write_configuration(live_rca, monk
     if existing:
         target.write_text("# existing configuration\n")
     before = target.read_bytes() if existing else None
-    result = runner.invoke(
-        app,
-        [
-            "init",
-            "--path",
-            str(target),
-            "--server-url",
-            url,
-            "--token",
-            "wrong-token",
-            "--force",
-        ],
-    )
+    result = runner.invoke(app, [
+        "init", "--path", str(target), "--server-url", url, "--token", "wrong-token", "--force",
+    ])
     assert result.exit_code == 3
     assert "server rejected the token" in result.output
     if existing:
@@ -186,18 +180,9 @@ def test_init_authentication_failure_does_not_write_configuration(live_rca, monk
 def test_client_init_requires_local_git_clone(live_rca, tmp_path):
     _, _, url = live_rca
     target = tmp_path / "failed.toml"
-    result = runner.invoke(
-        app,
-        [
-            "init",
-            "--path",
-            str(target),
-            "--server-url",
-            url,
-            "--token",
-            TOKEN,
-        ],
-    )
+    result = runner.invoke(app, [
+        "init", "--path", str(target), "--server-url", url, "--token", TOKEN,
+    ])
     assert result.exit_code != 0
     assert "not inside a Git working tree" in result.output
     assert not target.exists()
@@ -222,15 +207,11 @@ def test_status_marks_each_change_with_its_local_presence_and_writes_nothing(liv
     result = runner.invoke(app, [*options, "status"])
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
-    state = {
-        name: next(line for line in lines if name in line).split("  ")[-1].strip()
-        for name in ("README.md", "new.bin", "old_service.py", "new_route.py")
-    }
+    state = {name: next(line for line in lines if name in line).split("  ")[-1].strip()
+             for name in ("README.md", "new.bin", "old_service.py", "new_route.py")}
     assert state == {
-        "README.md": "differs locally",
-        "new.bin": "in sync",
-        "old_service.py": "missing locally",
-        "new_route.py": "missing locally",
+        "README.md": "differs locally", "new.bin": "in sync",
+        "old_service.py": "missing locally", "new_route.py": "missing locally",
     }
     assert "[remote] 4 pending change(s) on 'my-app', branch main" in result.output
     assert "[local] 1 of 4 present. Run /pull to bring the rest." in result.output
@@ -239,7 +220,8 @@ def test_status_marks_each_change_with_its_local_presence_and_writes_nothing(liv
     assert runner.invoke(app, [*options, "pull", "--force", "--yes"]).exit_code == 0
     done = runner.invoke(app, [*options, "status"])
     assert "[local] all 4 already present. Nothing to pull." in done.output
-    assert done.output.count("in sync") == 4
+    for name in ("README.md", "new.bin", "old_service.py", "new_route.py"):
+        assert any(name in line and "in sync" in line for line in done.output.splitlines())
 
 
 def test_status_without_remote_changes(live_rca):
@@ -268,17 +250,12 @@ def test_checkpoint_requires_pull_then_commits_only_in_server_repository(live_rc
 
     committed = runner.invoke(app, [*options, "checkpoint", "-m", "Remote work", "--yes"])
     assert committed.exit_code == 0, committed.output
-    assert re.search(
-        r"\[remote\] committed [0-9a-f]{7} on main \(\d+ file\(s\)\)\. Nothing was pushed\.", committed.output
-    )
+    assert re.search(r"\[remote\] committed [0-9a-f]{7} on main \(\d+ file\(s\)\)\. Nothing was pushed\.",
+                     committed.output)
     assert git(remote, "status", "--porcelain") == ""
     assert git(remote, "log", "-1", "--format=%s") == "Remote work\n"
     assert set(git(remote, "show", "--no-renames", "--name-only", "--format=", "HEAD").split()) == {
-        "README.md",
-        "new.bin",
-        "src/legacy/old_service.py",
-        "src/api/old_route.py",
-        "src/api/new_route.py",
+        "README.md", "new.bin", "src/legacy/old_service.py", "src/api/old_route.py", "src/api/new_route.py",
     }
     assert git(local, "rev-parse", "HEAD") == local_head
     assert tree_snapshot(local) == tree_snapshot(remote)
@@ -289,6 +266,7 @@ def test_checkpoint_requires_pull_then_commits_only_in_server_repository(live_rc
 
 
 def test_shell_ctrl_c_does_not_end_session_and_eof_exits(live_rca, monkeypatch):
+    monkeypatch.setattr("remote_code_assistant.client.shell._is_interactive", lambda: True)
     _, local, url = live_rca
     lines = iter([KeyboardInterrupt(), "/help", EOFError()])
     prompts = []
@@ -313,6 +291,7 @@ def test_help_screens_use_the_new_vocabulary_and_hide_deprecated_names(live_rca)
     _, local, url = live_rca
     top = runner.invoke(app, ["--help"])
     assert top.exit_code == 0
+    # CI forces colour, so Rich wraps the box characters in ANSI escapes.
     top_help = re.sub(r"\x1b\[[0-9;]*m", "", top.output)
     for name in ("pull", "run", "logs", "jobs", "cancel", "checkpoint", "status", "projects", "use"):
         assert re.search(rf"^[│ ]\s*{name}\s", top_help, re.M), name
@@ -345,11 +324,57 @@ def test_reserved_commit_exits_2_before_any_configuration_or_network():
     assert shell_style.exit_code == 2
 
 
+@pytest.mark.parametrize("arguments", [
+    ["run", "--prompt", "first", "--prompt", "second"],
+    ["pull", "--yes", "-y"],
+    ["pull", "-yy"],
+    ["pull", "--untracked", "--no-untracked"],
+    ["checkpoint", "-m", "first", "--message=second"],
+    ["fetch", "--yes", "--yes"],
+    ["--server", "http://first", "--server", "http://second", "status"],
+])
+def test_cli_rejects_repeated_options_before_connecting(arguments):
+    result = runner.invoke(app, arguments)
+    assert result.exit_code == 2, result.output
+    assert "duplicate option" in result.output
+
+
+def test_cli_accepts_option_values_that_look_like_options(live_rca):
+    _, local, url = live_rca
+    result = runner.invoke(app, [*_options(local, url), "run", "--prompt", "--dry-run", "--dry-run"])
+    assert result.exit_code != 2, result.output
+    assert "duplicate option" not in result.output
+
+
+def test_piped_shell_exits_on_failure_and_does_not_run_later_commands(live_rca):
+    _, local, url = live_rca
+    result = runner.invoke(app, _options(local, url), input='/commit -m "x"\n/help\n/exit\n')
+    assert result.exit_code == 2, result.output
+    assert "'/commit' is ambiguous" in result.output
+    assert "Commands:" not in result.output
+
+
+def test_piped_shell_returns_command_failure_exit_code(live_rca):
+    remote, local, url = live_rca
+    _changes(remote)
+    write(local, "README.md", "conflict\n")
+    result = runner.invoke(app, _options(local, url), input="/pull --yes\n/exit\n")
+    assert result.exit_code == 4, result.output
+    assert "Nothing was applied" in result.output
+
+
+def test_piped_shell_returns_failed_job_exit_code(repo_pair):
+    with live_agent(repo_pair, code=3) as (_, local, url, _):
+        result = runner.invoke(app, _options(local, url), input='/run "task"\n/help\n')
+    assert result.exit_code == 5, result.output
+    assert "[remote] failed" in result.output
+    assert "Commands:" not in result.output
+
+
 def test_exit_code_3_when_the_server_is_unreachable_or_rejects_the_token(live_rca):
     _, local, url = live_rca
-    unreachable = runner.invoke(
-        app, ["--server", "http://127.0.0.1:1", "--project", str(local), "--token", TOKEN, "status"]
-    )
+    unreachable = runner.invoke(app, ["--server", "http://127.0.0.1:1", "--project", str(local),
+                                      "--token", TOKEN, "status"])
     assert unreachable.exit_code == 3 and "cannot reach server" in unreachable.output
     rejected = runner.invoke(app, ["--server", url, "--project", str(local), "--token", "wrong", "status"])
     assert rejected.exit_code == 3 and "rejected the token" in rejected.output
@@ -383,9 +408,25 @@ def test_exit_code_130_when_interrupted(live_rca, monkeypatch):
     def interrupted(self, include_untracked=True):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("remote_code_assistant.client.http.HttpClient.status", interrupted)
+    monkeypatch.setattr("remote_code_assistant.client.http.HttpClient.detailed_status", interrupted)
     result = runner.invoke(app, [*_options(local, url), "status"])
     assert result.exit_code == 130 and "Interrupted." in result.output
+
+
+def test_status_renders_git_state_groups(live_rca):
+    remote, local, url = live_rca
+    write(remote, "README.md", "staged\n")
+    git(remote, "add", "README.md")
+    write(remote, "README.md", "staged and unstaged\n")
+    write(remote, "new.txt", "untracked\n")
+    (remote / "docs" / "guide.txt").unlink()
+    git(remote, "mv", "src/api/old_route.py", "src/api/new_route.py")
+    result = runner.invoke(app, [*_options(local, url), "status"])
+    assert result.exit_code == 0, result.output
+    for label in ("Staged:", "Unstaged:", "Untracked:", "Renamed:", "Deleted:"):
+        assert label in result.output
+    assert "[remote] 4 pending change(s)" in result.output
+    assert "[local] 0 of 4 present." in result.output
 
 
 def test_run_logs_jobs_and_the_deprecated_agent_commands_through_the_cli(repo_pair):
@@ -493,18 +534,10 @@ def test_server_can_select_host_runtime_without_copilot_token(repo, monkeypatch)
 
     monkeypatch.setattr("remote_code_assistant.server.cli.create_runtime", runtime)
     monkeypatch.setattr("remote_code_assistant.server.startup.uvicorn.run", lambda *args, **kwargs: None)
-    result = runner.invoke(
-        app,
-        [
-            "server",
-            "--project",
-            str(repo),
-            "--copilot-runtime",
-            "host",
-            "--copilot-executable",
-            "custom-copilot",
-        ],
-    )
+    result = runner.invoke(app, [
+        "server", "--project", str(repo), "--copilot-runtime", "host",
+        "--copilot-executable", "custom-copilot",
+    ])
     assert result.exit_code == 0, result.output
     assert captured == {"runtime": "host", "executable": "custom-copilot"}
     assert "host execution has no isolation" in result.output
@@ -553,14 +586,8 @@ def test_doctor_json_on_a_healthy_setup_exits_0(repo_pair):
     document = json.loads(result.stdout)
     assert document["ok"] is True
     assert {check["id"]: check["status"] for check in document["checks"]} == {
-        "server": "ok",
-        "token": "ok",
-        "tls": "ok",
-        "version": "ok",
-        "local_repo": "ok",
-        "git": "ok",
-        "agent": "ok",
-        "remote_tree": "ok",
+        "server": "ok", "token": "ok", "tls": "ok", "version": "ok", "local_repo": "ok", "git": "ok",
+        "agent": "ok", "remote_tree": "ok",
     }
     assert document["server"]["url"] == url and document["server"]["version"] == __version__
 
@@ -595,8 +622,7 @@ def test_doctor_with_no_server_configured_is_a_finding_not_a_usage_error(repo_pa
 
 def test_doctor_names_a_wrong_token(live_rca):
     _, local, url = live_rca
-    result = runner.invoke(
-        app, ["--server", url, "--project", str(local), "--token", "wrong-token-0123456789", "doctor"]
-    )
+    result = runner.invoke(app, ["--server", url, "--project", str(local), "--token", "wrong-token-0123456789", "doctor"])
     assert result.exit_code == 1, result.output  # doctor's own contract: 0 or 1, never 3
     assert "rejected the token" in result.output and "Use the same RCA_TOKEN on both machines" in result.output
+

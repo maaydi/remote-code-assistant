@@ -11,9 +11,16 @@ from remote_code_assistant.domain.exceptions import (
     AuthenticationError,
     RemoteConcurrentModificationError,
     ServerError,
+    ServerNotFoundError,
     ServerUnavailableError,
 )
-from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, ChangeSummary, HealthResponse
+from remote_code_assistant.domain.models import (
+    ChangeSet,
+    ChangeSetRequest,
+    ChangeSummary,
+    DetailedStatus,
+    HealthResponse,
+)
 from remote_code_assistant.models import (
     AgentRequest,
     CapabilitiesResponse,
@@ -83,6 +90,13 @@ class HttpClient:
         params = {"include_untracked": str(include_untracked).lower()}
         return self._request("GET", "/api/v1/status", ChangeSummary, params=params)
 
+    def detailed_status(self, include_untracked: bool = True) -> DetailedStatus | None:
+        params = {"include_untracked": str(include_untracked).lower()}
+        try:
+            return self._request("GET", "/api/v1/status/details", DetailedStatus, params=params)
+        except ServerNotFoundError:
+            return None
+
     def create_change_set(self, include_untracked: bool = True) -> ChangeSet:
         body = ChangeSetRequest(include_untracked=include_untracked).model_dump()
         return self._request("POST", "/api/v1/changes", ChangeSet, json=body)
@@ -129,6 +143,8 @@ class HttpClient:
             )
         if response.status_code == 409:
             raise RemoteConcurrentModificationError(f"{SERVICE_LABEL}: {self._detail(response)}")
+        if response.status_code == 404:
+            raise ServerNotFoundError(f"{SERVICE_LABEL} returned HTTP 404: {self._detail(response)}")
         if response.status_code >= 400:
             raise ServerError(f"{SERVICE_LABEL} returned HTTP {response.status_code}: {self._detail(response)}")
         try:

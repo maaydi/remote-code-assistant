@@ -20,6 +20,7 @@ from remote_code_assistant.domain.models import (
     ChangeSet,
     ChangeSetRequest,
     ChangeSummary,
+    DetailedStatus,
     ErrorResponse,
     HealthResponse,
 )
@@ -135,6 +136,10 @@ def create_sync_app(
     @app.get("/api/v1/status", response_model=ChangeSummary, dependencies=protected, responses=_ERRORS)
     def get_status(include_untracked: bool = True) -> ChangeSummary:
         return service.status(include_untracked)
+
+    @app.get("/api/v1/status/details", response_model=DetailedStatus, dependencies=protected, responses=_ERRORS)
+    def get_detailed_status(include_untracked: bool = True) -> DetailedStatus:
+        return service.detailed_status(include_untracked)
 
     @app.post("/api/v1/changes", response_model=ChangeSet, dependencies=protected, responses=_ERRORS)
     def create_changes(request: ChangeSetRequest | None = Body(default=None)) -> ChangeSet:

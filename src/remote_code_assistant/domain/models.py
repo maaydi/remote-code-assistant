@@ -114,6 +114,16 @@ class ChangeSummary(_Model):
     total_size: int = 0
 
 
+StatusGroup = Literal["staged", "unstaged", "untracked", "renamed", "deleted"]
+
+
+class DetailedStatus(_Model):
+    """Status and overlapping Git-state groups for the same stable snapshot."""
+
+    summary: ChangeSummary
+    groups: dict[StatusGroup, list[str]]
+
+
 class ChangeSet(_Model):
     """Response of POST /api/v1/changes: a consistent snapshot including contents."""
 
