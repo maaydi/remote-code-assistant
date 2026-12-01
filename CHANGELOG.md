@@ -6,6 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-11-30
+
+"Comfortable terminal and review". Everything is additive: no command, option, exit code or `/api/v1` route changed
+its meaning, and 3.0 clients and servers keep working together (a 3.1 client falls back to polling against a 3.0 server).
+
+### Added
+- **Comfortable terminal** (optional extra: `pip install "remote-code-assistant[tui]"`, which adds `prompt_toolkit`
+  and `rich`). In an interactive terminal the session now has persistent history with suggestions and Ctrl+R search,
+  Tab completion of commands, `--options`, job ids and the project name (deprecated and reserved names are not offered),
+  multi-line prompts (Enter continues inside an open quote or after a trailing `\`; `Esc`+`Enter` or Ctrl+J adds a line),
+  a status bar (project · server · running job, red when the server stops answering) and a table for `/jobs`.
+  Piped input, `rca --plain` / `RCA_PLAIN=1`, a missing extra or a terminal that cannot be driven keep the plain
+  `input()` prompt, with identical command behavior. History lives in `history` next to the client configuration;
+  `RCA_NO_HISTORY=1` keeps none.
+- **`/diff [path] [--remote] [--no-untracked]`** (and `rca diff`): a unified diff of what `/pull` would change in your
+  local files, with conflicts marked, binary files reported and line-ending-only differences ignored. `--remote` shows
+  what the agent changed on the server since its last commit. Writes nothing.
+- **`/undo [--dry-run] [--force] [--yes]`** (and `rca undo`): restores the local working tree to its state before the
+  last pull, through the transactional applier and the backups every pull keeps. Files changed since the pull block it
+  (exit `4`) unless `--force`, which backs them up first. Repeating it goes one pull further back. Pulls made by 3.0
+  recorded too little to be undone and are ignored. Local only: no server contact.
+- **Live job output.** `/run` and `/logs --follow` use Server-Sent Events and resume a dropped connection from the last
+  offset; polling remains the automatic fallback (older servers, a failing stream) and `--poll` forces it.
+- API (additive): `GET /api/v1/jobs/{id}/stream` (SSE; `id:` is the log offset, `Last-Event-ID` or `?offset=` resumes;
+  `log`, `end` events and keepalive comments) and `GET /api/v1/changes/{id}/diff?path=` (the snapshot against the
+  server's HEAD; `path` only filters the snapshot's own names). Both require the token. `/api/v1/jobs/{id}/logs` is unchanged.
+- Pull transactions now record what they wrote (`meta.json`, and `written_sha256` per path in `manifest.json`; the
+  existing manifest layout is unchanged otherwise).
+- Tests for all of the above, including a headless prompt (real key handling through `prompt_toolkit`'s pipe input), the
+  SSE route and client against a real server, resume after a dropped stream, and undo conflicts and rollback.
+
+### Changed
+- `/pull` ends with a hint that `/undo` can take it back.
+- The CI package job also installs the wheel with the `[tui]` extra; the minimum-versions job pins `prompt_toolkit` and
+  `rich` floors (`3.0.40`, `13.0.0`).
+- The "plain prompt" and "log streaming polls" limitations of 3.0 are resolved; the README roadmap marks 3.1 as shipped.
+
 ### Fixed
 - CLI options now reject duplicates, including aliases and combined short flags, like slash commands.
 - A piped session stops at its first command failure and returns the failure's exit code; interactive sessions

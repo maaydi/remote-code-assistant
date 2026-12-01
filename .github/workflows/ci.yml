@@ -73,3 +73,5 @@ jobs:
           echo "expected $expected, got: $actual"
           test "$actual" = "remote-code-assistant $expected"
           "$RUNNER_TEMP/clean/bin/rca" --help > /dev/null
+          "$RUNNER_TEMP/clean/bin/pip" install "$(ls dist/*.whl)[tui]"
+          "$RUNNER_TEMP/clean/bin/python" -c "import prompt_toolkit, rich; import remote_code_assistant.client.tui"

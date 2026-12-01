@@ -70,6 +70,9 @@ pip install .
 rca --version
 ```
 
+For the comfortable terminal (history, tab completion, multi-line prompts, a status bar) on the **local** machine,
+install the optional extra instead: `pip install ".[tui]"`. Without it the session uses a plain prompt.
+
 `python -m remote_code_assistant` works too. For an offline machine, build wheels on a connected machine with
 `pip wheel . -w dist`, copy them over, then `pip install --no-index --find-links dist remote-code-assistant`.
 
@@ -153,10 +156,30 @@ my-app > /pull --dry-run
 ... the list of changes ...
 [local] would apply 2 change(s), 0 conflicts. Nothing written.
 
+my-app > /diff tests.py
+[local] 1 file(s) would change under 'tests.py': your LOCAL tree -> the REMOTE one
+
+M  tests.py
+--- a/tests.py (local)
++++ b/tests.py (remote)
+@@ -1,2 +1,3 @@
+ def test_ok():
+-    assert add(1, 1) == 3
++    assert add(1, 1) == 2
+[local] nothing was written. Run /pull to apply.
+
 my-app > /pull
 ... the list of changes ...
 Apply 2 change(s) to your LOCAL working tree? [y/N]: y
 [local] applied 2 change(s). Review with git diff, then commit locally with git.
+Changed your mind? /undo restores the files as they were before this pull.
+
+my-app > /undo
+[local] the last pull (2026-11-30 09:17:23 UTC) changed 2 file(s):
+  restore  app.py
+  remove   service.py
+Restore 2 file(s) in your LOCAL working tree to their state before the last /pull? [y/N]: n
+Aborted. No files were changed.
 
 my-app > /checkpoint -m "Add service"      # optional: save a commit on the server
 Commit 3 file(s) in the REMOTE server repository? [y/N]: y
@@ -173,6 +196,51 @@ when output is not a terminal.
 Ctrl+C stops *displaying* a job and returns to the prompt; it does **not** cancel the remote job. Reconnect
 with `/logs <id> --follow`, or stop it with `/cancel <id>`. A job id may be shortened to any unique prefix of at
 least four characters (`/jobs` prints the first twelve).
+
+### Reviewing before you pull: `/diff`
+
+`/diff [path]` shows, as a unified diff, exactly what `/pull` would change in **your local files** (your file on
+the `-` side, the remote one on the `+` side). Files you already have are left out, conflicting files are marked,
+binary files are reported rather than printed, and nothing is written. `path` limits it to one file or a
+directory. `/diff --remote` shows instead what the agent changed on the server compared with its last commit
+(the server computes it from the snapshot; the path you give is only a filter on the snapshot's own file names).
+Differences in line endings alone are not shown.
+
+### Taking a pull back: `/undo`
+
+Every pull keeps the files it replaced under `.git/rca/backups`. `/undo` puts your working tree back as it was
+before the **last** pull: replaced files return, files the pull created are removed. It runs through the same
+transactional applier as `/pull` (all or nothing), never touches your index or HEAD and never contacts the server.
+
+- A file you changed **after** the pull is not overwritten: `/undo` stops with exit code `4` and lists them.
+  `/undo --force` overwrites them after saving their current content in a new backup.
+- `/undo --dry-run` lists what would be restored; `--yes` skips the confirmation.
+- Running `/undo` again goes one pull further back, while those pulls are still among the ten kept backups.
+- Pulls made by a release before 3.1 did not record what they left behind and cannot be undone this way; their
+  backups remain on disk.
+
+### The comfortable terminal
+
+With the `[tui]` extra installed, an interactive session gets:
+
+| Feature | How |
+|---|---|
+| History | Up/Down, Ctrl+R search, and grey suggestions from earlier lines. Kept in `history` next to your configuration file (user-only permissions where the OS supports it). Set `RCA_NO_HISTORY=1` to keep nothing. |
+| Completion | Tab completes commands, `--options`, job ids (from the server) and the project name. Deprecated and reserved names are not offered. |
+| Multi-line prompts | Enter submits, unless a quote is still open or the line ends in `\`: then it adds a line. `Esc` then `Enter` (or Ctrl+J) adds a line anywhere. A `\` at the end of a line joins it to the next like a shell does; a newline inside quotes stays part of the prompt. Ctrl+C drops the entry. |
+| Status bar | Project · server URL · the running job (or "no job running"), refreshed every few seconds; it turns red when the server stops answering. |
+| Tables | `/jobs` prints a table. |
+
+Prompts are written in quotes, so a long task is: `/run "Implement the plan` ⏎ `Then run the tests"` ⏎. Piped
+input, `--plain` (or `RCA_PLAIN=1`) and terminals that cannot be driven keep the plain `input()` prompt; the
+commands behave identically either way.
+
+### Live output
+
+`/run` and `/logs --follow` receive the job's output as a live stream (Server-Sent Events from
+`GET /api/v1/jobs/{id}/stream`). If the connection drops, the client reconnects and resumes from the last offset
+it received, so nothing is shown twice or lost. A server without the stream endpoint, or a proxy that breaks
+it, is handled by falling back to polling automatically; `--poll` forces polling.
 
 ### Committing: `/checkpoint` versus `git commit`
 
@@ -203,8 +271,10 @@ rca --server http://192.168.1.100:8765 status
 rca run "Implement the next task" --dry-run
 rca jobs
 rca logs 7a48 --follow
+rca diff
 rca pull --dry-run
 rca pull --yes
+rca undo --dry-run
 rca checkpoint -m "Implement the next task" --yes
 ```
 
@@ -228,11 +298,13 @@ and `/help <command>` for details.
 | `/projects` | remote (read) | List the projects the server exposes (one today). |
 | `/use [project]` | session | Confirm the project to work on. With one project it confirms it; another name is an error. |
 | `/status [--no-untracked]` | remote + local (read) | Remote changes grouped by Git state and operation, with local presence (`in sync`, `missing locally` or `differs locally`). |
-| `/run "task"` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. `--dry-run` checks the agent but does not run it. |
+| `/run "task"` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. `--dry-run` checks the agent but does not run it. `--poll` polls instead of using the live stream. |
 | `/jobs [id]` | remote (read) | Without an id: list jobs (id, status, age, agent, changed files). With an id: details (exit code, timings, snapshot, error). |
-| `/logs <id> [--follow]` | remote (read) | Replay a job's output from the start; `--follow` keeps streaming until it ends. Safe to repeat after a disconnect. |
+| `/logs <id> [--follow [--poll]]` | remote (read) | Replay a job's output from the start; `--follow` keeps streaming until it ends (`--poll`: polling instead of the live stream). Safe to repeat after a disconnect. |
 | `/cancel <id>` | remote | Ask the server to stop a running job. |
+| `/diff [path] [--remote] [--no-untracked]` | local (read) | Unified diff of what `/pull` would change in your local files; `--remote` shows what the agent changed on the server since its last commit. Writes nothing. |
 | `/pull [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | **local** (write) | Preview, confirm and apply the remote changes to your working tree transactionally. Never touches your index or HEAD. |
+| `/undo [--dry-run] [--force] [--yes \| -y]` | **local** (write) | Restore your working tree to its state before the last `/pull`, from the backups it kept. Leaves files you changed since unless `--force`. No server contact. |
 | `/checkpoint -m "msg" [--author "Name <email>"] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository. Never pushes. |
 | `/exit` (`/quit`) | — | Close the session. |
 
@@ -245,7 +317,8 @@ Status groups overlap: a file may appear under both staged and unstaged, and a r
 in its Git-state group. The summary counts each file once. Against an older server without grouped status, the
 client displays the original ungrouped list.
 
-`rca config` prints the effective configuration with the token masked (`--show-token` reveals it).
+`rca config` prints the effective configuration with the token masked (`--show-token` reveals it). The session itself
+also accepts `rca --plain` (or `RCA_PLAIN=1`) to use the plain prompt.
 
 Deprecated names still work in 3.x, print one line on stderr and are removed in 4.0: see
 [Migration from 2.x](#migration-from-2x).
@@ -258,7 +331,7 @@ Deprecated names still work in 3.x, print one line on stderr and are removed in 
 3. It compares your local content with the snapshot's base content to detect conflicts.
 4. `/pull` previews the changes and asks for confirmation.
 5. Application is transactional: replaced files and transaction manifests are kept under `.git/rca/backups`, and everything is
-   rolled back if a step fails.
+   rolled back if a step fails. The newest ten transactions are kept; `/undo` uses them to reverse the last pull.
 
 Different local and remote HEAD commits produce a warning; conflicts are still evaluated per file. Nothing is
 synchronized in the background.
@@ -398,7 +471,12 @@ Run `rca doctor` first: each failing check prints the fix below.
 | *Agent* fails (host runtime) | Install the native Copilot CLI, run `copilot login` as the account running the server, or set `copilot.executable`. |
 | *Agent* fails (Docker runtime) | Start Docker (Linux containers) and build the image: `docker build -t rca-copilot:latest docker/copilot`. |
 | *Old backups* note | Backups from a 2.x pull remain in `.git/git-sync/backups`; nothing reads them any more. Delete them when you no longer need them. |
-| `/pull` reports conflicts (exit 4), nothing applied | Commit or stash local edits, or use `/pull --skip-conflicts` or `/pull --force` (backs up replaced files first). |
+| `/pull` reports conflicts (exit 4), nothing applied | Commit or stash local edits, or use `/pull --skip-conflicts` or `/pull --force` (backs up replaced files first). `/diff` shows what would be overwritten. |
+| `/undo` reports files changed since the pull (exit 4) | Save or commit those files, or use `/undo --force` (their current content is backed up first). |
+| `/undo` says there is nothing to undo | There is no earlier pull recorded in this clone (pulls made before 3.1 are not recorded), or it was already undone. |
+| Job output arrives in bursts or not at all until the end | A proxy is buffering the live stream. Use `--poll` (for example `/run "…" --poll`); the client also falls back by itself when the stream fails. |
+| The prompt has no history or completion | Install the extra (`pip install ".[tui]"`); it also needs a real terminal, not a pipe, and no `--plain`/`RCA_PLAIN`. |
+| The prompt shows `...` after Enter | A quote is still open or the line ends in `\`. Finish it, or press Ctrl+C to drop the entry. |
 | Server working tree kept changing | Wait for writers and builds to finish, or ignore generated files. |
 | Snapshot exceeds limits | Raise `server.max_file_bytes` / `server.max_total_bytes`, or ignore large generated files. |
 | HTTPS certificate errors | Give the client the server's CA certificate with `--ca-cert`; its subject alternative name must match the host. |
@@ -432,24 +510,23 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 
 ## Roadmap and known limitations
 
-**Known limitations in 3.0** (each has a planned release, nothing here is a regression):
+**Known limitations in 3.1** (each has a planned release, nothing here is a regression):
 
 - **One project and one agent per server.** `/projects` and `/use` work for the single project; the API already
   accepts a project name and reports agents as a list so that adding more later is not breaking.
-- **Plain prompt.** The session uses a basic line prompt: no history file, completion or multi-line editing.
-  Long prompts work through quoted text or `--prompt`.
-- **Log streaming polls** the server every half second. It is reconnect-safe, only less immediate than push.
+- **`/undo` reverses only pulls made by 3.1 or later**, and only the newest ten transactions are kept. It cannot
+  restore a file whose backup you deleted.
 - **Jobs, idempotency keys and logs are kept in memory**, one active job per server; they are cleared when the
   server restarts.
 - Submodules, nested repositories and Git LFS objects are not expanded; partial (hunk) merging, timestamps and
   permissions other than the executable bit are not transferred. Snapshots are held in memory and are not meant
   for multi-GiB transfers.
 
-**Roadmap** (planned, none of it is implemented in 3.0):
+**Roadmap** (planned; the 3.1 row shipped, the rest is not implemented):
 
 | Release | Theme | Contents |
 |---|---|---|
-| 3.1 | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
+| 3.1 (shipped) | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
 | 3.2 | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a *local* `/commit`; prompt templates (`/run @implement task=T001`). |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
 | 3.4 | Multi-project | `[projects.<name>]` registry, per-project locks, local path mapping. |
@@ -462,17 +539,18 @@ auto-commit, remote shell, plugin marketplace.
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"      # includes the optional [tui] dependencies, so the prompt tests run
 python -m pytest
 ruff check src tests
 mypy
 ```
 
 - `src/remote_code_assistant/cli/`: Typer entry point, output helpers (side tags, colors, exit codes).
-- `src/remote_code_assistant/client/`: HTTP client, session context, REPL, `doctor.py`, `commands/`.
+- `src/remote_code_assistant/client/`: HTTP client (including the SSE reader), session context, REPL (`shell.py`; the
+  optional `tui.py` holds everything that needs `prompt_toolkit` and is imported lazily), `doctor.py`, `commands/`.
 - `src/remote_code_assistant/server/`: FastAPI app, job manager, agents and runtimes, capabilities.
 - `src/remote_code_assistant/sync/`, `git/`, `domain/`, `security/`: snapshots, conflict detection,
-  transactional apply, the Git wrapper, shared models and safety helpers.
+  transactional apply and undo, diffs, the Git wrapper, shared models and safety helpers.
 - `src/remote_code_assistant/config/`: models, loader and legacy-name compatibility.
 - `tests/`: unit, integration and real-server CLI tests using temporary Git repositories. No test starts a real
   agent, Docker or the network beyond loopback. Symlink tests skip when the OS does not permit symlinks.
@@ -483,7 +561,9 @@ The package version is defined once, in `pyproject.toml`, and read from the inst
 
 Subclass `Command` (`client/commands/base.py`), implement `command()`, `documentation()` and
 `execute(context, arguments)`, then register an instance in `default_registry()`. Dispatch, `/help`, grouping and
-aliases come from the registry; parse options with `commands.parser.parse`. Override `is_enabled()` and
+aliases come from the registry; parse options with `commands.parser.parse`. Tab completion reads the `--options`
+from `documentation()`; override `completes()` (`"job"`, `"project"` or `"command"`) to complete the first argument.
+Override `is_enabled()` and
 `on_disable()` to switch a command off with an explanation.
 
 Contributions and feature requests are welcome.
