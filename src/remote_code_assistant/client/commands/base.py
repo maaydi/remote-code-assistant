@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 
 from remote_code_assistant.cli import output
@@ -9,6 +10,8 @@ from remote_code_assistant.client.context import CommandContext
 
 # Help sections, in display order. A command outside these (a test or plugin) lands in "Other".
 GROUPS = ("Session", "Inspect", "Run", "Sync", "Remote Git")
+
+_OPTION = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
 
 
 class Command(ABC):
@@ -27,6 +30,14 @@ class Command(ABC):
     def hidden(self) -> bool:
         """Hidden commands are listed only by ``/help --all`` (reserved names, for example)."""
         return False
+
+    def completes(self) -> str | None:
+        """What the first argument is, for tab completion: ``"job"``, ``"project"``, ``"command"`` or None."""
+        return None
+
+    def options(self) -> tuple[str, ...]:
+        """The ``--options`` the command accepts, read from its documentation so the two cannot drift apart."""
+        return tuple(dict.fromkeys(_OPTION.findall(self.documentation())))
 
     @abstractmethod
     def command(self) -> str:

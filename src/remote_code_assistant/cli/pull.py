@@ -65,6 +65,8 @@ def render_result(result: SyncResult) -> None:
         warn(message)
     if result.backup_dir:
         output.echo(f"Backup of replaced files: {result.backup_dir}")
+    if result.applied:
+        output.echo("Changed your mind? /undo restores the files as they were before this pull.")
 
 
 # -------------------------------------------------------------------- flow

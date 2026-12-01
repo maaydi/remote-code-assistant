@@ -12,6 +12,9 @@ class Help(Command):
     def group(self) -> str:
         return "Session"
 
+    def completes(self) -> str | None:
+        return "command"
+
     def documentation(self) -> str:
         return "/help [command] [--all] - Show commands by group, or one command in detail. Example: /help pull"
 

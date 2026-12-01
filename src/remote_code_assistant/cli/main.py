@@ -93,6 +93,7 @@ def main(
     ca_cert: Annotated[Path | None, typer.Option("--ca-cert")] = None,
     insecure: Annotated[bool, typer.Option("--insecure", help="Disable TLS verification.")] = False,
     timeout: Annotated[float | None, typer.Option()] = None,
+    plain: Annotated[bool, typer.Option("--plain", envvar="RCA_PLAIN", help="Use the plain prompt (no history/completion).")] = False,
 ) -> None:
     ctx.obj = {
         "config": config,
@@ -105,7 +106,7 @@ def main(
         },
     }
     if ctx.invoked_subcommand is None:
-        run_shell(_load(config, ctx.obj["overrides"]))
+        run_shell(_load(config, ctx.obj["overrides"]), plain=plain)
 
 
 @app.command("init", cls=UniqueOptionsCommand)
@@ -237,6 +238,7 @@ def run_job(
     model: Annotated[str | None, typer.Option("--model")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     idempotency_key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
+    poll: Annotated[bool, typer.Option("--poll", help="Poll for output instead of a live stream.")] = False,
 ) -> None:
     """Start an agent job on the server and stream its output."""
     args = ["/run"]
@@ -248,7 +250,7 @@ def run_job(
     ):
         if value is not None:
             args.extend((option, str(value)))
-    _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run)]))
+    _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run, poll=poll)]))
 
 
 @app.command("jobs", cls=UniqueOptionsCommand)
@@ -264,9 +266,10 @@ def logs(
     ctx: typer.Context,
     job_id: str,
     follow: Annotated[bool, typer.Option("--follow", help="Keep streaming until the job ends.")] = False,
+    poll: Annotated[bool, typer.Option("--poll", help="With --follow: poll instead of a live stream.")] = False,
 ) -> None:
     """Replay a job's output."""
-    _selected_command(ctx, None, join(["/logs", job_id, *_flags(follow=follow)]))
+    _selected_command(ctx, None, join(["/logs", job_id, *_flags(follow=follow, poll=poll)]))
 
 
 @app.command("cancel", cls=UniqueOptionsCommand)
@@ -290,6 +293,31 @@ def pull(
     """Apply the remote changes to your LOCAL working tree."""
     flags = _flags(dry_run=dry_run, yes=yes, force=force, skip_conflicts=skip_conflicts, no_untracked=not untracked)
     _selected_command(ctx, remote_project, join(["/pull", *flags]))
+
+
+@app.command("diff", cls=UniqueOptionsCommand)
+@handle_errors
+def diff(
+    ctx: typer.Context,
+    path: Annotated[str | None, typer.Argument(help="Limit to one file or directory.")] = None,
+    remote: Annotated[bool, typer.Option("--remote", help="Show what the agent changed on the server instead.")] = False,
+    untracked: Annotated[bool, typer.Option("--untracked/--no-untracked")] = True,
+) -> None:
+    """Show, before pulling, what `rca pull` would change in your LOCAL files."""
+    flags = _flags(remote=remote, no_untracked=not untracked)
+    _selected_command(ctx, None, join(["/diff", *flags, *(["--", path] if path else [])]))
+
+
+@app.command("undo", cls=UniqueOptionsCommand)
+@handle_errors
+def undo(
+    ctx: typer.Context,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    force: Annotated[bool, typer.Option("--force")] = False,
+) -> None:
+    """Restore your LOCAL working tree to its state before the last pull."""
+    _selected_command(ctx, None, join(["/undo", *_flags(dry_run=dry_run, yes=yes, force=force)]))
 
 
 @app.command("checkpoint", cls=UniqueOptionsCommand)

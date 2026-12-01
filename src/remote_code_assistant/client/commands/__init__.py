@@ -1,6 +1,7 @@
 """Built-in slash commands. Register additional strategies in :func:`default_registry`."""
 
 from remote_code_assistant.client.commands.checkpoint import Checkpoint, Commit
+from remote_code_assistant.client.commands.diff import Diff
 from remote_code_assistant.client.commands.doctor import Doctor
 from remote_code_assistant.client.commands.exit import Exit
 from remote_code_assistant.client.commands.help import Help
@@ -11,6 +12,7 @@ from remote_code_assistant.client.commands.pull import Pull
 from remote_code_assistant.client.commands.registry import Alias, CommandRegistry
 from remote_code_assistant.client.commands.run import Run
 from remote_code_assistant.client.commands.status import Status
+from remote_code_assistant.client.commands.undo import Undo
 from remote_code_assistant.client.commands.use import Use
 
 # Removed in 4.0. Each prints one deprecation line and runs its replacement.
@@ -28,7 +30,7 @@ def default_registry() -> CommandRegistry:
             Help(), Info(), Doctor(), Use(), Exit(),
             Projects(), Status(), Jobs(), Logs(),
             Run(), Cancel(),
-            Pull(),
+            Pull(), Diff(), Undo(),
             Checkpoint(), Commit(),
         ],
         [*DEPRECATED_ALIASES, Alias("/quit", "/exit", "/exit", deprecated=False)],

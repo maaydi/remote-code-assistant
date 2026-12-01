@@ -17,6 +17,7 @@ from remote_code_assistant.domain.exceptions import (
     GitCommandError,
 )
 from remote_code_assistant.domain.models import (
+    ChangeDiff,
     ChangeSet,
     ChangeSetRequest,
     ChangeSummary,
@@ -155,5 +156,14 @@ def create_sync_app(
         if change_set is None:
             raise HTTPException(status_code=404, detail="snapshot not found or expired")
         return change_set
+
+    @app.get(
+        "/api/v1/changes/{change_id}/diff", response_model=ChangeDiff, dependencies=protected, responses=_ERRORS
+    )
+    def get_change_diff(change_id: str, path: str | None = None) -> ChangeDiff:
+        diff = service.change_diff(change_id, path)
+        if diff is None:
+            raise HTTPException(status_code=404, detail="snapshot not found or expired")
+        return diff
 
     return app

@@ -18,6 +18,9 @@ class Use(Command):
     def group(self) -> str:
         return "Session"
 
+    def completes(self) -> str | None:
+        return "project"
+
     def documentation(self) -> str:
         return "/use [project] - Select the project to work on (confirm it when there is only one). Example: /use my-app"
 

@@ -8,9 +8,21 @@ from collections import OrderedDict
 from pathlib import Path
 
 from remote_code_assistant.domain.enums import FileOperation
-from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, ChangeSummary, DetailedStatus, StatusGroup
+from remote_code_assistant.domain.models import (
+    ChangeDiff,
+    ChangeSet,
+    ChangeSetRequest,
+    ChangeSummary,
+    DetailedStatus,
+    FileDiff,
+    StatusGroup,
+)
+from remote_code_assistant.git import cmd as gitcmd
+from remote_code_assistant.sync.diff import clean_selector, unified_diff, within
 from remote_code_assistant.sync.inspector import StatusEntry, parse_porcelain_v1_z
 from remote_code_assistant.sync.snapshot import SnapshotBuilder
+
+MAX_DIFF_CHARS = 1024 * 1024  # a diff response stops adding files once it passes this size
 
 
 class SnapshotService:
@@ -80,6 +92,34 @@ class SnapshotService:
             self._evict()
             entry = self._cache.get(change_id)
             return entry[1] if entry else None
+
+    def change_diff(self, change_id: str, path: str | None = None) -> ChangeDiff | None:
+        """What a cached snapshot changed relative to HEAD, as unified diffs; None if the snapshot is gone.
+
+        ``path`` selects one file or a directory *within the snapshot*; it is only compared with the
+        snapshot's own paths and never resolved on disk.
+        """
+        change_set = self.get_change_set(change_id)
+        if change_set is None:
+            return None
+        wanted = clean_selector(path)
+        files: list[FileDiff] = []
+        size = 0
+        truncated = False
+        for change in change_set.files:
+            if wanted and not any(within(p, wanted) for p in (change.path, change.old_path) if p):
+                continue
+            old = gitcmd.read_blob(self.root, change.base_oid) if change.base_oid else None
+            new = change.decoded_content() if change.operation.has_content else None
+            binary, text = unified_diff(change.old_path or change.path, change.path, old, new)
+            size += len(text)
+            if size > MAX_DIFF_CHARS and files:
+                truncated = True
+                break
+            files.append(FileDiff(
+                path=change.path, operation=change.operation, old_path=change.old_path, binary=binary, diff=text,
+            ))
+        return ChangeDiff(change_id=change_set.change_id, files=files, truncated=truncated)
 
     def _evict(self) -> None:
         now = time.monotonic()

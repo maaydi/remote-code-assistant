@@ -144,6 +144,24 @@ class ChangeSet(_Model):
         )
 
 
+class FileDiff(_Model):
+    """Unified diff of one changed file, from its state at the server's HEAD to the snapshot."""
+
+    path: str
+    operation: FileOperation
+    old_path: str | None = None
+    binary: bool = False
+    diff: str = ""
+
+
+class ChangeDiff(_Model):
+    """Response of GET /api/v1/changes/{id}/diff."""
+
+    change_id: str
+    files: list[FileDiff]
+    truncated: bool = Field(default=False, description="True when later files were left out to bound the response.")
+
+
 class ChangeSetRequest(_Model):
     include_untracked: bool = True
 

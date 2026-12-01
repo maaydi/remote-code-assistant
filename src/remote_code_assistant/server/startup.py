@@ -65,4 +65,6 @@ def serve(
         ssl_certfile=str(ss.tls_cert) if ss.tls_cert else None,
         ssl_keyfile=str(ss.tls_key) if ss.tls_key else None,
         log_level=log_level.lower(),
+        # Live job streams (SSE) stay open; do not let one hold up Ctrl+C until its job ends.
+        timeout_graceful_shutdown=5,
     )

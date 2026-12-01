@@ -6,6 +6,7 @@ import re
 import time
 from collections import Counter
 from datetime import UTC, datetime
+from typing import Any
 
 import typer
 
@@ -19,7 +20,9 @@ from remote_code_assistant.domain.exceptions import (
     EXIT_JOB_CANCELLED,
     EXIT_JOB_FAILED,
     EXIT_JOB_TIMEOUT,
+    AuthenticationError,
     ConfigurationError,
+    ServerError,
     ServerUnavailableError,
 )
 from remote_code_assistant.models import JobResponse
@@ -94,39 +97,109 @@ def report_job(job: JobResponse) -> None:
             output.echo("Next: /pull" if job.status == "completed" else "Next: /status")
 
 
-def follow_job(context: CommandContext, job_id: str, *, raise_on_failure: bool = True) -> None:
-    """Stream a job's output from offset 0 until it ends. Survives dropped connections."""
-    offset = 0
+class _Output:
+    """What has been printed of a job's log, so a resumed stream continues where it stopped."""
+
+    def __init__(self) -> None:
+        self.offset = 0
+        self.ended_with_newline = True
+
+    def write(self, text: str) -> None:
+        if text:
+            output.echo(text, nl=False)
+            self.ended_with_newline = text.endswith("\n")
+
+
+def _stream(context: CommandContext, job_id: str, printed: _Output) -> bool:
+    """Follow the job over Server-Sent Events. True: it ended; False: use polling instead.
+
+    A dropped connection resumes from the last offset received (``Last-Event-ID``), five times in a row at most.
+    """
     failures = 0
-    ended_with_newline = True
-    try:
-        while True:
-            try:
-                batch = context.connection.job_logs(job_id, offset)
+    while True:
+        try:
+            for event in context.connection.stream_job(job_id, printed.offset):
                 failures = 0
-            except ServerUnavailableError:
-                failures += 1
-                if failures > 5:
-                    raise
-                output.echo(f"Connection interrupted; reconnecting to job {short_id(job_id)}...", err=True)
-                time.sleep(1)
-                continue
-            for line in batch.lines:
-                output.echo(line, nl=False)
-                ended_with_newline = line.endswith("\n") or not line
-            offset = batch.next_offset
-            if batch.status in TERMINAL:
-                job = context.connection.job(job_id)
-                if not ended_with_newline:
-                    output.echo()
-                report_job(job)
-                if raise_on_failure and job.status != "completed":
-                    raise typer.Exit(_EXIT_CODES.get(job.status, EXIT_FAILED))
-                return
-            time.sleep(0.5)
+                printed.offset = int(event.data.get("next_offset", printed.offset))
+                if event.name == "log":
+                    printed.write(str(event.data.get("text", "")))
+                elif event.name == "end":
+                    return True
+            failures += 1  # the server closed the stream without an end event
+            if failures > 5:
+                return False
+        except AuthenticationError:
+            raise
+        except ServerUnavailableError:
+            failures += 1
+            if failures > 5:
+                raise
+            output.echo(f"Connection interrupted; reconnecting to job {short_id(job_id)}...", err=True)
+            time.sleep(1)
+        except ServerError:
+            return False  # no stream here (older server, disabled agent, odd proxy): polling still works
+
+
+def _poll(context: CommandContext, job_id: str, printed: _Output) -> None:
+    failures = 0
+    while True:
+        try:
+            batch = context.connection.job_logs(job_id, printed.offset)
+            failures = 0
+        except ServerUnavailableError:
+            failures += 1
+            if failures > 5:
+                raise
+            output.echo(f"Connection interrupted; reconnecting to job {short_id(job_id)}...", err=True)
+            time.sleep(1)
+            continue
+        for line in batch.lines:
+            printed.write(line)
+        printed.offset = batch.next_offset
+        if batch.status in TERMINAL:
+            return
+        time.sleep(0.5)
+
+
+def follow_job(
+    context: CommandContext, job_id: str, *, raise_on_failure: bool = True, poll: bool = False,
+) -> None:
+    """Show a job's output from offset 0 until it ends, then its outcome. Survives dropped connections.
+
+    Uses Server-Sent Events when the server offers them and polling otherwise (or with ``poll=True``).
+    """
+    printed = _Output()
+    try:
+        if poll or not _stream(context, job_id, printed):
+            _poll(context, job_id, printed)
+        job = context.connection.job(job_id)
+        if not printed.ended_with_newline:
+            output.echo()
+        report_job(job)
+        if raise_on_failure and job.status != "completed":
+            raise typer.Exit(_EXIT_CODES.get(job.status, EXIT_FAILED))
     except KeyboardInterrupt:
         output.echo(f"\nStopped following; the job keeps running. Resume: /logs {short_id(job_id)} --follow", err=True)
         raise
+
+
+_STATUS_STYLES = {"completed": "green", "running": "cyan", "pending": "yellow", "failed": "red",
+                  "timeout": "red", "cancelled": "yellow"}
+
+
+def _jobs_table(console: Any, jobs: list[JobResponse]) -> None:
+    from rich.table import Table
+
+    table = Table(box=None, pad_edge=False, header_style="bold")
+    for heading in ("ID", "STATUS", "AGE", "AGENT", "FILES"):
+        table.add_column(heading)
+    for job in jobs:
+        style = _STATUS_STYLES.get(job.status, "")
+        table.add_row(
+            short_id(job.id), f"[{style}]{job.status}[/]", _age(job.created_at), job.agent,
+            str(len(job.changes.files) if job.changes else 0),
+        )
+    console.print(table)
 
 
 # ------------------------------------------------------------------- commands
@@ -136,6 +209,9 @@ class Jobs(Command):
 
     def group(self) -> str:
         return "Inspect"
+
+    def completes(self) -> str | None:
+        return "job"
 
     def documentation(self) -> str:
         return (
@@ -154,6 +230,10 @@ class Jobs(Command):
             output.say(output.REMOTE, "no jobs (history is cleared when the server restarts).")
             return
         output.say(output.REMOTE, f"{len(jobs)} job(s) (history is cleared when the server restarts):")
+        console = output.rich_console()
+        if console is not None:
+            _jobs_table(console, jobs)
+            return
         for job in jobs:
             files = len(job.changes.files) if job.changes else 0
             output.echo(
@@ -189,19 +269,25 @@ class Logs(Command):
     def group(self) -> str:
         return "Inspect"
 
+    def completes(self) -> str | None:
+        return "job"
+
     def documentation(self) -> str:
         return (
-            "/logs <id> [--follow] - Replay a job's output from the start; --follow keeps streaming until "
-            "the job ends and survives reconnects. Example: /logs 4f2a91c0 --follow"
+            "/logs <id> [--follow [--poll]] - Replay a job's output from the start; --follow keeps streaming until "
+            "the job ends and survives reconnects (--poll: plain polling instead of a live stream). "
+            "Example: /logs 4f2a91c0 --follow"
         )
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
-        parsed = parse("/logs", arguments, [flag("--follow")], positionals=1)
+        parsed = parse("/logs", arguments, [flag("--follow"), flag("--poll")], positionals=1)
         if not parsed.positionals:
             raise ConfigurationError("/logs requires a job ID (see /jobs)")
+        if parsed.has("--poll") and not parsed.has("--follow"):
+            raise ConfigurationError("--poll only applies together with --follow")
         job_id = resolve_job_id(context, parsed.positionals[0], "/logs")
         if parsed.has("--follow"):
-            follow_job(context, job_id)
+            follow_job(context, job_id, poll=parsed.has("--poll"))
             return
         batch = context.connection.job_logs(job_id, 0)
         for line in batch.lines:
@@ -220,6 +306,9 @@ class Cancel(Command):
 
     def group(self) -> str:
         return "Run"
+
+    def completes(self) -> str | None:
+        return "job"
 
     def documentation(self) -> str:
         return "/cancel <id> - Ask the server to stop a running job. Example: /cancel 4f2a91c0"

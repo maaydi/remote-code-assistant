@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.path_validator import safe_join, validate_symlink_target
 from remote_code_assistant.sync.applier import FileApplier, backup_base
 from remote_code_assistant.sync.conflicts import Action, Conflict, ConflictDetector, Evaluation
+from remote_code_assistant.sync.diff import unified_diff, within
 
 
 @dataclass
@@ -45,6 +47,20 @@ class SyncResult:
         return Counter(c.operation for c in self.applied)
 
 
+@dataclass(frozen=True)
+class FileDelta:
+    """How one pending change would alter the local file: a unified diff of local -> remote."""
+
+    change: FileChange
+    binary: bool = False
+    diff: str = ""
+    conflicts: list[Conflict] = field(default_factory=list)
+    note: str | None = None  # why there is no diff to show
+
+
+MAX_LOCAL_DIFF_BYTES = 10 * 1024 * 1024
+
+
 class PullService:
     def __init__(self, project: Path, client: HttpClient) -> None:
         self.root = gitcmd.repo_root(project)
@@ -52,6 +68,42 @@ class PullService:
 
     def fetch(self, include_untracked: bool = True) -> ChangeSet:
         return self.client.create_change_set(include_untracked)
+
+    def preview(self, plan: SyncPlan, selector: str = "") -> list[FileDelta]:
+        """Diffs of every change a pull would make (``selector``: one file or directory). Never writes."""
+        deltas: list[FileDelta] = []
+        for ev in plan.evaluations:
+            change = ev.change
+            if ev.up_to_date:
+                continue
+            if selector and not any(within(p, selector) for p in (change.path, change.old_path) if p):
+                continue
+            local_path = change.old_path if change.operation is FileOperation.RENAMED and change.old_path else change.path
+            old, note = self._read_local(local_path)
+            if note:
+                deltas.append(FileDelta(change, conflicts=ev.conflicts, note=note))
+                continue
+            new = change.decoded_content() if change.operation.has_content else None
+            binary, text = unified_diff(local_path, change.path, old, new, old_label=" (local)", new_label=" (remote)")
+            deltas.append(FileDelta(change, binary, text, ev.conflicts))
+        return deltas
+
+    def _read_local(self, rel: str) -> tuple[bytes | None, str | None]:
+        """``(content, None)``; ``(None, None)`` when absent; ``(None, reason)`` when it cannot be compared."""
+        target = safe_join(self.root, rel)
+        try:
+            st = os.lstat(target)
+        except (FileNotFoundError, NotADirectoryError):
+            return None, None
+        if stat.S_ISLNK(st.st_mode):
+            return os.fsencode(os.readlink(target)), None
+        if stat.S_ISDIR(st.st_mode):
+            return None, "a directory exists locally at this path"
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not a regular file locally"
+        if st.st_size > MAX_LOCAL_DIFF_BYTES:
+            return None, "local file is too large to compare"
+        return target.read_bytes(), None
 
     def prepare(self, change_set: ChangeSet) -> SyncPlan:
         """Validate every path and checksum, then evaluate conflicts. Never writes."""

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Protocol
 
 import typer
 
@@ -50,7 +52,46 @@ def _is_interactive() -> bool:
     return sys.stdin.isatty()
 
 
-def run_shell(settings: Settings) -> None:
+class LineReader(Protocol):
+    def start(self) -> None: ...
+    def read(self, prompt: str) -> str: ...
+    def close(self) -> None: ...
+
+
+class PlainReader:
+    """The fallback: one ``input()`` per command."""
+
+    def start(self) -> None:
+        pass
+
+    def read(self, prompt: str) -> str:
+        return input(prompt)
+
+    def close(self) -> None:
+        pass
+
+
+def open_reader(context: CommandContext, *, interactive: bool, plain: bool) -> LineReader:
+    """The comfortable prompt when it is installed and the terminal is interactive, else the plain one."""
+    # The rich prompt needs a real terminal on both ends, not just a command-line session.
+    if not interactive or plain or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return PlainReader()
+    if importlib.util.find_spec("prompt_toolkit") is None:
+        output.secho("  Tip: pip install 'remote-code-assistant[tui]' for history, completion and multi-line prompts.",
+                     dim=True)
+        return PlainReader()
+    try:
+        from remote_code_assistant.client.tui import TuiReader
+
+        reader = TuiReader(context)
+    except Exception as exc:  # a console prompt_toolkit cannot drive must not stop the session
+        warn(f"the rich prompt is unavailable ({exc.__class__.__name__}); using the plain prompt.")
+        return PlainReader()
+    output.request_rich()
+    return reader
+
+
+def run_shell(settings: Settings, *, plain: bool = False) -> None:
     interactive = _is_interactive()
     with open_context(settings) as context:
         context.connection.health()
@@ -60,27 +101,37 @@ def run_shell(settings: Settings) -> None:
         output.echo(f"  Project  {context.project}  ->  {context.local_project}")
         output.echo(f"  Agent    {agent_summary(load_capabilities(context))}")
         output.echo("\n  /help for commands, /doctor if something looks wrong.\n")
-        while context.running:
-            try:
-                prompt = f"{context.project} > " if context.project else "> "
-                line = input(prompt)
-                context.registry.dispatch(line, context)
-            except EOFError:
-                typer.echo()
-                break
-            except KeyboardInterrupt:
-                if not interactive:
-                    raise
-                typer.echo("\nInterrupted. Type /exit to close the session.")
-            except typer.Abort:
-                if not interactive:
-                    raise typer.Exit(EXIT_FAILED) from None
-                typer.echo("Aborted.")
-            except typer.Exit as exc:
-                if not interactive:
-                    raise
-                typer.echo(f"Command ended (exit code {exc.exit_code}).")
-            except RcaError as exc:
-                if not interactive:
-                    raise
-                error(str(exc))
+        reader = open_reader(context, interactive=interactive, plain=plain)
+        reader.start()
+        try:
+            _loop(context, reader, interactive)
+        finally:
+            reader.close()
+            output.request_rich(False)
+
+
+def _loop(context: CommandContext, reader: LineReader, interactive: bool) -> None:
+    while context.running:
+        try:
+            prompt = f"{context.project} > " if context.project else "> "
+            line = reader.read(prompt)
+            context.registry.dispatch(line, context)
+        except EOFError:
+            typer.echo()
+            break
+        except KeyboardInterrupt:
+            if not interactive:
+                raise
+            typer.echo("\nInterrupted. Type /exit to close the session.")
+        except typer.Abort:
+            if not interactive:
+                raise typer.Exit(EXIT_FAILED) from None
+            typer.echo("Aborted.")
+        except typer.Exit as exc:
+            if not interactive:
+                raise
+            typer.echo(f"Command ended (exit code {exc.exit_code}).")
+        except RcaError as exc:
+            if not interactive:
+                raise
+            error(str(exc))

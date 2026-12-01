@@ -91,6 +91,14 @@ def head_tree(root: Path) -> dict[str, TreeEntry]:
     return entries
 
 
+def read_blob(root: Path, oid: str) -> bytes | None:
+    """Content of a blob in the repository, or None when it is not there."""
+    if not oid or not all(c in "0123456789abcdef" for c in oid):
+        return None
+    out = run_git(root, "cat-file", "blob", oid, check=False)
+    return out if out or oid == blob_oid(b"", object_format(root)) else None
+
+
 def blob_oid(data: bytes, fmt: str = "sha1") -> str:
     """Compute the Git blob id of raw bytes (no filters applied)."""
     h = hashlib.new("sha256" if fmt == "sha256" else "sha1")

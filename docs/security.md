@@ -19,6 +19,8 @@ repository, start and cancel jobs, and create checkpoints. Scoped tokens are pla
 | Path validation on the client | `security/path_validator.py` | No traversal, no writes into `.git`, no traversal through symlinked directories, unsafe Windows names rejected. |
 | Size limits | `server.max_request_bytes`, `max_file_bytes`, `max_total_bytes` | Bound request bodies, single files and total snapshot size. |
 | Checksum-verified, conflict-aware, transactional apply | `sync/` | Backups go to `.git/rca/backups`; a failed step rolls back. Received code is never executed. |
+| `/undo` | `sync/undo.py` | Runs through the same transactional applier from the backups of the last pull; refuses to overwrite files changed since (exit 4) unless forced, and every path in the record is validated like a pulled path. Local only. |
+| `/diff` and the new endpoints | `server/api.py`, `sync/snapshot_service.py` | `GET /api/v1/changes/{id}/diff` and `GET /api/v1/jobs/{id}/stream` require the token like every data endpoint. The diff's `path` is only compared with the snapshot's own file names and is never resolved on disk. |
 | Checkpoint guard | `server/commit.py` | The server re-checks its HEAD and changed files against the snapshot the client verified, and refuses while a job runs. Nothing is pushed. |
 | No generic execution endpoint | API design | The only way to run a process is a job, whose command line is built by the server from fixed templates plus the prompt. |
 | Child-process environment | `server/runtime.py` | `RCA_*` and the legacy `GIT_SYNC_*` variables are removed before an agent starts, so it cannot read the server token. |
@@ -53,6 +55,9 @@ Be explicit about these when deciding who may hold a token and where the server 
   directory. Keep server configuration and TLS files outside it.
 - **A forced termination of the server** can leave a Docker container running; remove it with
   `docker rm -f rca-<job-id>`.
+- **The prompt history file** (optional `[tui]` extra) stores what you type, prompts included, in the `history`
+  file next to your client configuration (readable by you only where the OS supports it). Do not type secrets into
+  prompts, or set `RCA_NO_HISTORY=1` to keep no history.
 - Rate limiting, audit logging and scoped tokens do not exist yet (roadmap 3.3).
 
 ## Hardening checklist

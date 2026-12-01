@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remote-code-assistant"
-version = "3.0.0"
+version = "3.1.0"
 description = "Run a coding agent on a remote machine from your local terminal and pull its changes into your local Git clone."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,12 +33,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Comfortable REPL: history, completion, multi-line prompts, toolbar, tables. Plain input() is the fallback.
+tui = [
+    "prompt_toolkit>=3.0.40",
+    "rich>=13",
+]
 dev = [
     "pytest>=8",
     "pytest-cov>=5",
     "ruff>=0.6",
     "mypy>=1.10",
     "build>=1.2",
+    "prompt_toolkit>=3.0.40",
+    "rich>=13",
 ]
 
 [project.scripts]

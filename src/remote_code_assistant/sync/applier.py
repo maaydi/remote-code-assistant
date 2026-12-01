@@ -32,9 +32,17 @@ def backup_base(root: Path) -> Path:
 @dataclass
 class _JournalEntry:
     path: str
-    kind: str  # "absent" | "file" | "symlink"
+    kind: str  # state before the batch: "absent" | "file" | "symlink"
     backup: str | None = None
     link_target: str | None = None
+    # SHA-256 of what the batch left at the path (None: it deleted it). Lets /undo tell whether the user
+    # changed the file since.
+    written_sha256: str | None = None
+
+
+META_FILE = "meta.json"  # present in every transaction written since 3.1: {"kind", "label", "created_at"}
+MANIFEST_FILE = "manifest.json"
+UNDONE_FILE = "undone"  # marker: /undo already restored this transaction
 
 
 @dataclass
@@ -42,6 +50,7 @@ class ApplyResult:
     written: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     backup_dir: Path | None = None
+    transaction_dir: Path | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -61,8 +70,9 @@ class FileApplier:
         self.root = root.resolve()
         self.work_dir = work_dir
 
-    def apply(self, actions: list[Action], label: str) -> ApplyResult:
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    def apply(self, actions: list[Action], label: str, kind: str = "pull") -> ApplyResult:
+        created = datetime.now(UTC)
+        stamp = created.strftime("%Y%m%dT%H%M%S%fZ")
         txn_dir = self.work_dir / "backups" / f"{stamp}-{label[:8]}"
         staging_dir = txn_dir / "staging"
         files_dir = txn_dir / "files"
@@ -88,7 +98,9 @@ class FileApplier:
                 target = safe_join(self.root, action.path)
                 if target.is_dir() and not target.is_symlink():
                     raise ApplyError(f"{action.path}: a directory exists at the destination")
-                journal.append(self._backup(action.path, target, files_dir))
+                entry = self._backup(action.path, target, files_dir)
+                entry.written_sha256 = action.sha256
+                journal.append(entry)
                 self._make_parents(target, created_dirs)
                 if action.mode == MODE_SYMLINK:
                     self._write_symlink(action, target, staged[action.path], result)
@@ -97,7 +109,9 @@ class FileApplier:
                 result.written.append(action.path)
             if journal:
                 manifest = [e.__dict__ for e in journal]
-                (txn_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                meta = {"kind": kind, "label": label, "created_at": created.isoformat()}
+                (txn_dir / META_FILE).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                (txn_dir / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         except (Exception, KeyboardInterrupt) as exc:
             log.error("apply failed, rolling back: %s", exc)
             errors = self._rollback(journal, created_dirs)
@@ -113,6 +127,7 @@ class FileApplier:
 
         shutil.rmtree(staging_dir, ignore_errors=True)
         if journal:
+            result.transaction_dir = txn_dir
             if any(e.kind != "absent" for e in journal):
                 result.backup_dir = txn_dir
         else:

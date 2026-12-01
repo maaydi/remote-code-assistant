@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Any
 
 import typer
 
@@ -54,6 +55,29 @@ def ok(side: str, message: str) -> None:
 def confirm(question: str) -> bool:
     """Ask a yes/no question that already names the side it acts on. Default is *no*."""
     return typer.confirm(question, default=False)
+
+
+_rich_requested = False
+
+
+def request_rich(enabled: bool = True) -> None:
+    """Let :func:`rich_console` hand out a console; only the comfortable REPL turns this on."""
+    global _rich_requested
+    _rich_requested = enabled
+
+
+def rich_console() -> Any | None:
+    """A ``rich`` console for tables, or None: not requested, not a terminal, ``NO_COLOR`` set or rich missing.
+
+    Callers fall back to plain :func:`echo` lines, which stay the format scripts and tests see.
+    """
+    if not _rich_requested or os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        return None
+    try:
+        from rich.console import Console
+    except ImportError:
+        return None
+    return Console()
 
 
 def separator() -> str:

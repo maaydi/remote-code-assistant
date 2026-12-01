@@ -30,8 +30,8 @@ class Run(Command):
     def documentation(self) -> str:
         return (
             '/run "task" | --prompt "task" [--agent name] [--timeout seconds] [--model name] [--dry-run] '
-            "[--idempotency-key key] - Start an agent job on the server and stream its output. "
-            'Example: /run "Implement task T001"'
+            "[--idempotency-key key] [--poll] - Start an agent job on the server and stream its output "
+            '(--poll: plain polling instead of a live stream). Example: /run "Implement task T001"'
         )
 
     @staticmethod
@@ -42,7 +42,7 @@ class Run(Command):
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/run", arguments, [
             option("--prompt"), option("--agent"), option("--timeout"), option("--model"),
-            option("--idempotency-key"), flag("--dry-run"),
+            option("--idempotency-key"), flag("--dry-run"), flag("--poll"),
         ], positionals=1)
         if parsed.positionals and "--prompt" in parsed.values:
             raise ConfigurationError('give the task either as /run "task" or with --prompt, not both')
@@ -68,4 +68,4 @@ class Run(Command):
             job = context.connection.start_job(agent, request)  # same idempotency key: no second job
         limit = f"  timeout={timeout}s" if timeout else ""
         output.say(output.REMOTE, f"job {job.id}  agent={agent}{limit}")
-        follow_job(context, job.id)
+        follow_job(context, job.id, poll=parsed.has("--poll"))

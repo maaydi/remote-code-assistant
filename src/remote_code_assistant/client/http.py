@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 import httpx
@@ -15,6 +18,7 @@ from remote_code_assistant.domain.exceptions import (
     ServerUnavailableError,
 )
 from remote_code_assistant.domain.models import (
+    ChangeDiff,
     ChangeSet,
     ChangeSetRequest,
     ChangeSummary,
@@ -37,6 +41,37 @@ M = TypeVar("M", bound=BaseModel)
 
 SERVICE_LABEL = "server"
 TOKEN_ENV = "RCA_TOKEN"
+
+
+@dataclass(frozen=True)
+class StreamEvent:
+    name: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+def parse_events(lines: Iterable[str]) -> Iterator[StreamEvent]:
+    """Server-Sent Events from text lines; comments (keepalives) are skipped."""
+    name = "message"
+    data: list[str] = []
+    for line in lines:
+        if line == "":
+            if data:
+                try:
+                    payload = json.loads("\n".join(data))
+                except ValueError as exc:
+                    raise ServerError(f"invalid event from {SERVICE_LABEL}: {exc}") from exc
+                if isinstance(payload, dict):
+                    yield StreamEvent(name, payload)
+            name, data = "message", []
+        elif line.startswith(":"):
+            continue
+        else:
+            key, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if key == "event":
+                name = value
+            elif key == "data":
+                data.append(value)
 
 
 class HttpClient:
@@ -104,6 +139,11 @@ class HttpClient:
     def get_change_set(self, change_id: str) -> ChangeSet:
         return self._request("GET", f"/api/v1/changes/{change_id}", ChangeSet)
 
+    def change_diff(self, change_id: str, path: str | None = None) -> ChangeDiff:
+        """The snapshot's changes against the server's HEAD, optionally limited to one file or directory."""
+        params = {"path": path} if path else None
+        return self._request("GET", f"/api/v1/changes/{change_id}/diff", ChangeDiff, params=params)
+
     def start_job(self, agent: str, request: AgentRequest) -> JobResponse:
         return self._request(
             "POST", f"/api/v1/agents/{agent}/execute", JobResponse, json=request.model_dump(),
@@ -117,6 +157,32 @@ class HttpClient:
 
     def job_logs(self, job_id: str, offset: int) -> JobLogs:
         return self._request("GET", f"/api/v1/jobs/{job_id}/logs", JobLogs, params={"offset": offset})
+
+    def stream_job(self, job_id: str, offset: int = 0) -> Iterator[StreamEvent]:
+        """Server-Sent Events of a job's output from ``offset`` (see ``/api/v1/jobs/{id}/stream``).
+
+        Raises :class:`ServerNotFoundError` when the server has no such route (older servers) or job, and
+        :class:`ServerUnavailableError` when the connection drops, so the caller can resume or fall back.
+        """
+        # The server sends a keepalive every few seconds; allow a quiet gap well beyond that.
+        base = self._http.timeout
+        timeout = httpx.Timeout(
+            connect=base.connect, write=base.write, pool=base.pool,
+            read=None if base.read is None else max(base.read, 30.0),
+        )
+        headers = {"Accept": "text/event-stream", "Last-Event-ID": str(offset)}
+        try:
+            with self._http.stream("GET", f"/api/v1/jobs/{job_id}/stream", headers=headers, timeout=timeout) as response:
+                if response.status_code >= 400:
+                    response.read()
+                    self._raise_for_status(response)
+                yield from parse_events(response.iter_lines())
+        except httpx.TimeoutException as exc:
+            raise ServerUnavailableError(f"timed out talking to {SERVICE_LABEL} at {self.base_url}") from exc
+        except httpx.TransportError as exc:
+            raise ServerUnavailableError(
+                f"cannot reach {SERVICE_LABEL} at {self.base_url}: {exc.__class__.__name__}: {exc}"
+            ) from exc
 
     def cancel_job(self, job_id: str) -> JobResponse:
         return self._request("POST", f"/api/v1/jobs/{job_id}/cancel", JobResponse)
@@ -137,6 +203,13 @@ class HttpClient:
                 f"cannot reach {SERVICE_LABEL} at {self.base_url}: {exc.__class__.__name__}: {exc}"
             ) from exc
 
+        self._raise_for_status(response)
+        try:
+            return model.model_validate_json(response.content)
+        except ValidationError as exc:
+            raise ServerError(f"invalid response from {SERVICE_LABEL} for {path}: {exc}") from exc
+
+    def _raise_for_status(self, response: httpx.Response) -> None:
         if response.status_code == 401:
             raise AuthenticationError(
                 f"{SERVICE_LABEL} rejected the token (HTTP 401); check --token / {TOKEN_ENV}"
@@ -147,10 +220,6 @@ class HttpClient:
             raise ServerNotFoundError(f"{SERVICE_LABEL} returned HTTP 404: {self._detail(response)}")
         if response.status_code >= 400:
             raise ServerError(f"{SERVICE_LABEL} returned HTTP {response.status_code}: {self._detail(response)}")
-        try:
-            return model.model_validate_json(response.content)
-        except ValidationError as exc:
-            raise ServerError(f"invalid response from {SERVICE_LABEL} for {path}: {exc}") from exc
 
     @staticmethod
     def _detail(response: httpx.Response) -> str:

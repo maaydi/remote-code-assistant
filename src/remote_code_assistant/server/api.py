@@ -6,8 +6,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 
 from remote_code_assistant import __version__
 from remote_code_assistant.config import CopilotSettings
@@ -26,6 +27,7 @@ from remote_code_assistant.security.authentication import TokenAuthenticator
 from remote_code_assistant.server.capabilities import COPILOT, CapabilityService
 from remote_code_assistant.server.commit import CommitService
 from remote_code_assistant.server.jobs import JobManager
+from remote_code_assistant.server.stream import job_events
 from remote_code_assistant.server.sync_app import create_sync_app
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
@@ -114,6 +116,32 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/jobs/{job_id}/stream", dependencies=auth)
+    def stream_job(
+        job_id: str,
+        offset: int | None = Query(default=None, ge=0),
+        last_event_id: str | None = Header(default=None),
+    ) -> StreamingResponse:
+        # Resume point: the browser-style Last-Event-ID header wins over the query parameter.
+        if last_event_id is not None:
+            if not last_event_id.isdigit():
+                raise HTTPException(status_code=400, detail="invalid Last-Event-ID")
+            start = int(last_event_id)
+        else:
+            start = offset or 0
+        read = manager().logs
+        try:
+            read(job_id, start)  # unknown job or bad offset must be an HTTP error, not a broken stream
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return StreamingResponse(
+            job_events(lambda position: read(job_id, position), start),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse, dependencies=auth)
     def cancel_job(job_id: str) -> JobResponse:
