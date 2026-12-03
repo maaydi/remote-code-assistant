@@ -1,0 +1,471 @@
+# Remote Code Assistant - Architecture & Development Guide
+
+This guide provides AI coding agents with essential knowledge to navigate, understand, and extend the **Remote Code Assistant (RCA)** project efficiently.
+
+## Project Overview
+
+RCA enables running a coding agent (e.g., GitHub Copilot CLI) on a **remote machine** from a **local terminal**, then bringing the agent's changes back into your local Git clone for review.
+
+### Core Architecture
+
+```
+┌───────────────────────────┐   HTTP + bearer   ┌─────────────────────────────┐
+│ REPL / scripts            │ ───────────────▶  │ FastAPI                     │
+│ /run  /status  /pull ...  │   logs, snapshots │ ├─ job manager ─▶ agent CLI │
+│ local Git clone           │                    │ ├─ Git inspector/snapshots  │
+└───────────────────────────┘                    │ └─ server Git repository    │
+                                                  └─────────────────────────────┘
+```
+
+- **Remote**: Server machine with the agent and its repository (no Git push access)
+- **Local**: Client machine with RCA client and Git clone
+- **Job**: One agent run
+- **Snapshot**: Consistent, checksummed capture of remote changes
+- **Pull**: Copies remote changes into your local working tree
+
+### Key Guarantees
+
+1. Server never needs Git remote access; never pushes
+2. Nothing committed automatically on either side
+3. Nothing applied to working tree without explicit `/pull`
+4. Client never sends filesystem paths
+5. Applying remote changes is checksum-verified, conflict-aware, transactional, and reversible
+6. Server never writes outside its project directory
+7. No generic shell or command endpoint
+
+## Build & Test Commands
+
+```bash
+# Install dependencies
+pip install -e ".[dev]"
+
+# Lint
+ruff check src tests
+
+# Type check
+mypy
+
+# Run tests (with coverage)
+pytest --cov --cov-report=term-missing
+
+# Unit tests
+pytest tests/unit/
+
+# Integration tests
+pytest tests/integration/
+
+# End-to-end tests
+pytest tests/e2e/
+
+# Build package
+python -m build
+
+# Install in development mode
+pip install -e .
+
+# Run RCA server (requires agent setup)
+export RCA_COPILOT_ENABLED=true
+rca server
+```
+
+## Project Structure
+
+### Core Modules
+
+| Directory | Purpose | Key Files |
+|-----------|---------|-----------|
+| `src/remote_code_assistant/` | Main package | See below |
+| `tests/unit/` | Unit tests | `test_*.py` files |
+| `tests/integration/` | API and sync integration | `test_api.py`, `test_sync.py` |
+| `tests/e2e/` | End-to-end CLI tests | `test_rca_cli.py` |
+| `docs/` | Architecture documentation | `agents.md`, `security.md` |
+| `docker/copilot/` | Docker runtime image | `Dockerfile` |
+
+### Main Package Modules
+
+```
+src/remote_code_assistant/
+├── __init__.py                 # Version from pyproject.toml
+├── cli/                        # CLI entry points (Typer app)
+│   ├── __init__.py            # CLI exports
+│   ├── common.py              # Shared utilities: deprecated(), handle_errors(), mask_secret()
+│   ├── main.py                # Typer app with all commands (/run, /status, /pull, etc.)
+│   ├── output.py              # Colored terminal helpers (typer.secho wrappers)
+│   ├── pull.py                # Legacy sync logic (deprecated in favor of client.commands.pull)
+│   └── ...                    # Additional command modules
+├── client/                     # Client-side functionality (local machine)
+│   ├── __init__.py            # Client package init
+│   ├── context.py             # CommandContext: session state, registry dispatch
+│   ├── doctor.py              # /doctor health checks (standalone and session)
+│   ├── http.py                # HttpClient: in-process or real HTTP calls to server
+│   ├── shell.py               # TUI shell with prompt_toolkit, history file support
+│   ├── tui.py                 # Comfortable terminal UI elements (status bar, etc.)
+│   └── commands/              # Command implementations (diff, doctor, jobs, pull, etc.)
+│       ├── checkpoint.py      # /checkpoint: server-side Git commit
+│       ├── diff.py            # /diff: preview changes before pull
+│       ├── pull.py           # /pull: transactional file application with backups
+│       └── ...                # Other command implementations
+├── config/                     # Configuration handling (TOML-based)
+│   ├── __init__.py            # Public API: Settings, load_settings()
+│   ├── legacy.py              # 2.x compatibility mappings ([producer] → deprecated warnings)
+│   ├── loader.py              # Config loading with merge: env vars override TOML
+│   ├── models.py              # Pydantic models: ServerSettings, ClientSettings, SecuritySettings, CopilotSettings
+│   └── paths.py               # Path resolution: user_config_path(), repo_root()
+├── domain/                     # Domain logic and shared types
+│   ├── __init__.py            # Domain package init
+│   ├── enums.py               # Execution modes (MODE_EXECUTABLE), symlink kinds
+│   ├── exceptions.py          # Custom exceptions: RcaError, ApplyError, ChecksumMismatchError, RollbackError, GitCommandError, ConfigurationError
+│   └── models.py              # Shared domain dataclasses and Pydantic types
+├── git/                        # Git wrapper utilities
+│   ├── __init__.py            # Git module exports
+│   └── cmd.py                 # Git command executor (subprocess with parsing)
+├── security/                   # Security utilities
+│   ├── __init__.py            # Security package init
+│   ├── authentication.py      # TokenAuthenticator: constant-time comparison, token generation
+│   └── path_validator.py     # Path validation: traversal prevention, .git rejection, symlink safety
+├── server/                     # Server-side FastAPI application (remote machine)
+│   ├── __init__.py            # Server package init
+│   ├── agents.py              # CodingAgent ABC + CopilotAgent + runtime implementations
+│   ├── api.py                 # FastAPI routes with context managers and auth dependencies
+│   ├── capabilities.py        # CapabilityService: agent availability, version probe caching
+│   ├── cli.py                 # `rca server` command (FastAPI startup, TLS, lifespan handler)
+│   ├── commit.py              # CommitService: checkpoint guard, HEAD validation before push
+│   ├── jobs.py                # JobManager: in-memory job storage, event streaming
+│   ├── runtime.py             # DockerRuntime vs HostRuntime: workspace copy, read-only root
+│   ├── startup.py             # Server init: health checks, Git repo setup
+│   └── sync_app.py            # FastAPI + Uvicorn app factory (Starlette underneath)
+├── sync/                       # File synchronization and snapshot logic
+│   ├── __init__.py            # Sync package exports
+│   ├── applier.py             # FileApplier: transactional writes, staging, checksum verification, rollback with backups
+│   ├── conflicts.py           # Action types: WriteAction, DeleteAction, RenameAction
+│   ├── diff.py                # Diff generation: unified diff of snapshot vs local tree
+│   ├── inspector.py           # Git repo inspection: branch detection, HEAD state
+│   ├── presence.py            # File existence tracking (for /status)
+│   ├── service.py             # SnapshotService orchestration
+│   ├── snapshot.py            # Snapshot creation: checksummed file capture
+│   └── snapshot_service.py    # Consistent captures with manifest.json
+├── models.py                   # Legacy/shared Pydantic models (deprecated, use config.models)
+├── VERSION                     # Version string (deprecated; use pyproject.toml)
+```
+
+### Key Design Patterns
+
+1. **Client-Server Split**  
+   - **Client**: Local Git clone with Typer commands (`/run`, `/pull`, `/diff`, etc.) that call server APIs
+   - **Server**: FastAPI app on remote machine managing agent jobs, checkpoints, and snapshots
+   - Communication via HTTP; server never pushed, client never sends paths
+
+2. **Transactional File Application**  
+   - Pulls write to `.git/rca/backups/<timestamp>/staging/` first
+   - Verify checksums before touching working tree
+   - Deletes run before writes (to handle dir/file conflicts)
+   - Full rollback via `os.replace()` + backup restoration on any failure
+
+3. **Agent Interface**  
+   - `CodingAgent` ABC with `prepare()`, `start()`, `cancel()`, `finish()` methods
+   - Runtime abstraction (`DockerRuntime`, `HostRuntime`) isolates execution environment
+   - Generic `/api/v1/agents/{agent}/execute` route replaces monolithic Copilot endpoint
+
+4. **Snapshot Capture**  
+   - Consistent file listing with SHA-256 checksums
+   - Written to manifest.json alongside meta.json (transaction label, timestamp)
+   - Used for /diff preview and checkpoint verification
+
+## Agent Architecture
+
+### Agent Interface (Extensibility Point)
+
+RCA uses an abstract `CodingAgent` interface in [`server/agents.py`](server/agents.py):
+
+```python
+class CodingAgent(ABC):
+    @property
+    def requires_token(self) -> bool: ...
+    
+    @abstractmethod
+    def inspect(self) -> tuple[str, str]: ...  # version, help text
+    
+    @abstractmethod
+    def start(self, job_id: str, arguments: list[str], token: str, stop: Event) -> Popen[bytes]: ...
+    
+    @abstractmethod
+    def cancel(self, job_id: str) -> None: ...
+    
+    @abstractmethod
+    def finish(self, job_id: str) -> list[str]: ...  # collected results
+```
+
+#### Runtime Implementations
+
+1. **DockerRuntime** (default): Isolated workspace copy, read-only root, non-root user
+2. **HostRuntime**: Direct execution with server account credentials (no isolation)
+
+### Agent Capabilities Endpoint
+
+[`server/capabilities.py`](server/capabilities.py) handles `GET /api/v1/capabilities`:
+
+- Returns agent list with `enabled`, `available`, `version`, `runtime`, `missing_flags`, `reason`
+- Cache for 30s (bypassed with `?refresh=true`)
+- **Never** exposes paths or secrets
+- Text `reason` is scrubbed of project/home dirs and token, limited to 300 chars
+
+## Configuration
+
+### Client Config
+
+Located at `~/.config/remote-code-assistant/`:
+
+```toml
+# Example configuration file
+[prompt]
+agent = "copilot"  # default agent name
+
+[tui]
+enabled = true      # Use prompt_toolkit for comfortable terminal
+history_file = ""   # Empty: use default; or path to history file
+```
+
+### Server Config (`server.toml`)
+
+```toml
+[copilot]
+enabled = true
+runtime = "docker"  # or "host"
+timeout = 1800      # seconds, max 3600
+max_output_bytes = 2097152  # 2 MiB
+max_workspace_bytes = 1073741824  # 1 GiB
+max_file_bytes = 104857600  # 100 MiB
+allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*)"
+```
+
+See [`config/models.py`](config/models.py) for schema.
+
+## API Design
+
+### Generic Agent Route (Future-Proof)
+
+```python
+POST / api / v1 / agents / {agent} / execute  # Start job with specified agent
+GET / api / v1 / capabilities  # List all agents' capabilities
+```
+
+The legacy `/api/v1/agents/copilot/execute` routes to the generic handler for backward compatibility.
+
+### Authenticated Endpoints
+
+- Every data endpoint requires Bearer token authentication
+- `/health` is unauthenticated (only returns service name and versions)
+- Token authenticator in [`security/authentication.py`](security/authentication.py) uses constant-time comparison
+
+## Security Model
+
+See [`docs/security.md`](docs/security.md) for the complete threat model. Key points:
+
+### What's Protected
+
+- Bearer token, minimum 16 chars, constant-time comparison
+- Client never sends filesystem paths
+- Paths validated against `.git`, traversal attacks
+- Size limits on requests/files
+- Checksum-verified, conflict-aware, transactional apply
+- Token redaction in job output
+- No generic execution endpoint (only agent jobs)
+
+### Limitations
+
+- Docker is not a hardened multi-tenant sandbox
+- Host mode has no isolation
+- Tool allowlists are not security boundaries
+- Redaction is literal only (no encoding detection)
+
+## Common Patterns
+
+### Starting a Job
+
+```python
+from remote_code_assistant.models import AgentRequest
+
+request = AgentRequest(
+    prompt="TODO: implement feature",
+    idempotency_key="unique-key-for-this-request",  # Prevents duplicate execution
+    timeout=300,
+    dry_run=True,
+)
+
+response = await jobs.start_agent("copilot", request)
+```
+
+### Checking Agent Health
+
+```python
+from remote_code_assistant.server.capabilities import CapabilityService
+
+capabilities = service.get_capabilities()
+print(f"Default agent: {capabilities.default_agent}")
+for agent in capabilities.agents:
+    print(f"{agent.name}: enabled={agent.enabled}, available={agent.available}")
+```
+
+### Applying Changes Safely
+
+```python
+from remote_code_assistant.sync.applier import FileApplier
+
+applier = FileApplier(root, snapshot)
+await applier.apply()  # Transactional with rollback on failure
+```
+
+## Development Workflow
+
+### Daily Use
+
+1. **Check health**: `rca doctor` (or `/doctor` from client)
+2. **Start server**: See [`docs/agents.md`](docs/agents.md) under "Setup"
+3. **Run jobs**: From client: `/run --prompt "..."` or use TUI REPL
+4. **Pull changes**: `/pull` after job completes
+5. **Follow logs**: `/logs <job-id>` with `--follow`
+
+### Debugging
+
+- Use `rca doctor --json` for structured diagnostics
+- Check agent readiness: `agent.status` in [`server/agents.py`](server/agents.py)
+- Inspect Docker containers: `docker ps | grep rca-<job-id>`
+- Enable debug logging in server config if needed
+
+## Migration Notes (2.x → 3.x)
+
+See [CHANGELOG.md](../../CHANGELOG.md). Key changes:
+
+- Agent abstraction introduced (`CodingAgent` interface)
+- Host runtime added for dedicated accounts
+- Improved security with path validation and token redaction
+- Generic agent route replaces monolithic copilot endpoint
+- Checkpoints use Git commits instead of database
+
+## Testing Guidelines
+
+### Test Structure
+
+```
+tests/
+├── unit/           # Pure logic tests (no server)
+│   ├── test_commands.py
+│   ├── test_models.py
+│   └── ...
+├── integration/    # API and sync integration
+│   ├── test_api.py
+│   └── test_capabilities.py
+└── e2e/            # Full CLI workflows
+    └── test_rca_cli.py
+```
+
+### Testing Agents
+
+Use [`tests/conftest.py`](tests/conftest.py) fixtures:
+
+```python
+from conftest import FakeAgent, make_service
+
+agent = FakeAgent(repo, code=exit_code)
+jobs = JobManager(service, agent, settings, "test-token")
+```
+
+**Test Fixtures**:  
+- `repo`: Single Git repo with initial commit  
+- `repo_pair`: Producer/consumer clone pair for sync tests  
+- `client_factory`: HttpClient factory using FastAPI test client  
+- `isolated_config`: Ensures tests don't pick up developer's real config/env  
+
+**Testing Strategy**:  
+1. Unit tests in `tests/unit/` test pure logic (models, parsers) without server  
+2. Integration tests in `tests/integration/` exercise API routes and sync logic  
+3. E2E tests in `tests/e2e/` validate full CLI workflows (`/run`, `/pull`, `/checkpoint`)  
+
+**Test Structure**:
+
+```
+tests/
+├── conftest.py                # Shared fixtures (FakeAgent, repo creation)
+├── unit/                      # Pure logic tests
+│   ├── test_commands.py       # CLI command parsing and dispatch
+│   ├── test_doctor.py         # Health check assertions
+│   ├── test_models.py         # Pydantic model validation
+│   └── ...
+├── integration/               # API and sync tests
+│   ├── test_api.py            # FastAPI route coverage
+│   ├── test_capabilities.py   # Agent capability reporting
+│   ├── test_sync.py           # File apply, conflict detection
+│   └── ...
+└── e2e/                       # Full workflow tests
+    └── test_rca_cli.py        # End-to-end CLI sequences
+```
+
+**Running Tests**:
+
+```bash
+# All tests with coverage
+pytest --cov --cov-report=term-missing
+
+# Unit tests only
+pytest tests/unit/
+
+# Integration tests  
+pytest tests/integration/
+
+# Single file
+pytest tests/unit/test_models.py -v
+```
+
+### CI/CD
+
+**Local Package Build**:
+
+```bash
+python -m build              # Creates dist/*.whl and dist/*.tar.gz
+pip install dist/*.whl       # Install built package for testing
+```
+
+**Minimum Versions Testing**:  
+- `ci/constraints-min.txt` pins lowest supported dependency versions  
+- CI job verifies all floors work together before release  
+
+### Code Quality Gates
+
+1. **Lint**: `ruff check src tests` (Python 3.11+, targets)
+2. **Type Check**: `mypy src` (ignores seven modules with known debt; see `pyproject.toml`)  
+3. **Format**: Ruff auto-format (`ruff format`) enforces line length 120  
+4. **Coverage**: pytest-cov measures coverage for CI reports  
+
+**Configuration**:
+- [pyproject.toml](file:///home/medali/VscodeProjects/remote-code-assistant/pyproject.toml): ruff, mypy, pytest, coverage settings  
+- `ci/constraints-min.txt`: Minimum dependency versions for compatibility testing
+
+## Contributing Guidelines
+
+1. Follow existing style (ruff, mypy config in [pyproject.toml](../../pyproject.toml))
+2. Add tests for new functionality
+3. Update documentation in [`docs/`](docs/)
+4. Pin dependencies in [`ci/constraints-min.txt`](ci/constraints-min.txt) for compatibility testing
+
+## Troubleshooting
+
+### Agent not ready
+
+Run `rca doctor`. Common issues:
+
+- Docker not installed or daemon unreachable → Install Docker, ensure socket accessible
+- Missing Copilot CLI → Run `copilot install` or set `copilot.executable`
+- Token missing/expired → Set `COPILOT_GITHUB_TOKEN` env var
+
+### Job times out
+
+- Increase `timeout` in server config
+- Review agent output with `/logs <job-id> --follow`
+
+## Roadmap
+
+See [ROADMAP.md](docs/roadmap.md) for future plans. Current items:
+
+- **R6**: Agent interface redesign (remove provider-specific coupling)
+- Scoped tokens (3.3)
+- Rate limiting and audit logging (3.3)

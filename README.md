@@ -168,20 +168,15 @@ M  tests.py
 +    assert add(1, 1) == 2
 [local] nothing was written. Run /pull to apply.
 
-my-app > /pull
+my-app > /pull --job 7a48 --to-branch rca/7a48
 ... the list of changes ...
-Apply 2 change(s) to your LOCAL working tree? [y/N]: y
+Create the LOCAL branch rca/7a48 and apply 2 change(s) to your working tree? [y/N]: y
 [local] applied 2 change(s). Review with git diff, then commit locally with git.
-Changed your mind? /undo restores the files as they were before this pull.
+Changed your mind before committing? `/undo` restores the files as they were before this pull.
+my-app > /commit -m "Review job 7a48"
+[local] committed b6130a2 on rca/7a48 (2 file(s)). Nothing was pushed.
 
-my-app > /undo
-[local] the last pull (2026-11-30 09:17:23 UTC) changed 2 file(s):
-  restore  app.py
-  remove   service.py
-Restore 2 file(s) in your LOCAL working tree to their state before the last /pull? [y/N]: n
-Aborted. No files were changed.
-
-my-app > /checkpoint -m "Add service"      # optional: save a commit on the server
+my-app > /checkpoint -m "Add service"      # optional: commit on the server instead
 Commit 3 file(s) in the REMOTE server repository? [y/N]: y
 [remote] committed a83fb35 on main (3 file(s)). Nothing was pushed.
 
@@ -219,6 +214,25 @@ transactional applier as `/pull` (all or nothing), never touches your index or H
 - Pulls made by a release before 3.1 did not record what they left behind and cannot be undone this way; their
   backups remain on disk.
 
+### Pulling and committing one job
+
+`/pull --job <id>` uses the completed job's snapshot rather than the server's current working tree, so later
+remote edits are not silently included. Use a short unique job-id prefix as printed by `/run` or `/jobs`.
+`/pull --to-branch rca/<job>` creates and switches to a new local branch before applying the changes; if applying
+fails, the branch is removed and the working tree is rolled back. Then review with `git diff` and run
+`/commit -m "message"` to commit exactly the paths from that pull in your local clone. Git hooks run normally;
+nothing is pushed and the server is not contacted. The standalone `rca commit` command works without a configured
+or reachable server. `/checkpoint` remains the separate, optional command for committing on the server.
+
+`/pull --as-patch changes.patch` writes a `git apply`-able patch instead of applying changes to your tree.
+The target must be a new file in an existing folder. Binary and non-UTF-8 files are omitted with a warning; if
+there is nothing patchable, no file is created. The patch can therefore be partial when such files are present.
+
+Job-scoped changes are retained by the server for its five most recent completed jobs. If a changed file already
+had uncommitted changes when its job started, that file is listed as skipped: the server cannot isolate only the
+agent's edits within a whole-file snapshot. Use `/pull` to review all current remote changes instead. If the
+server could not capture a job's starting state, `/pull --job` is refused rather than including unrelated edits.
+
 ### The comfortable terminal
 
 With the `[tui]` extra installed, an interactive session gets:
@@ -244,9 +258,11 @@ it, is handled by falling back to polling automatically; `--poll` forces polling
 
 ### Committing: `/checkpoint` versus `git commit`
 
-`/checkpoint` commits **on the remote server**, on its current branch, and never pushes. Your local clone is
-not touched; to commit locally use plain `git commit` in your clone. (`/commit` is intentionally unavailable
-because the name suggested the wrong machine; it exits with code 2 and points to both options.)
+`/commit -m "message"` commits exactly the paths written by the last `/pull` in **your local clone**. It does
+not contact the server or push. Git hooks run normally; if a hook rejects the commit, nothing is committed and
+the pull remains available to retry.
+
+`/checkpoint -m "message"` instead commits **on the remote server**, on its current branch, and never pushes.
 
 To make sure you checkpoint exactly what you reviewed:
 
@@ -272,11 +288,23 @@ rca run "Implement the next task" --dry-run
 rca jobs
 rca logs 7a48 --follow
 rca diff
-rca pull --dry-run
-rca pull --yes
+rca pull --job 7a48 --to-branch rca/7a48
+rca commit -m "Review job 7a48" --yes      # local only; no server options required
+rca pull --as-patch changes.patch
 rca undo --dry-run
 rca checkpoint -m "Implement the next task" --yes
 ```
+
+For repeatable prompts, add a `[prompts]` table to the client configuration:
+
+```toml
+[prompts]
+implement = "Implement task {task}, run its tests, and fix failures."
+```
+
+Then invoke `/run @implement task=T001` in the session or `rca run @implement task=T001`. Template placeholders
+must be supplied once each as `key=value`; quote values containing spaces. `/prompts` lists the configured names
+and required values. Templates are local configuration and are sent to the server only when invoked.
 
 Exit codes: `0` ok · `1` command failed · `2` usage or configuration error · `3` server unreachable or token
 rejected · `4` pull blocked by conflicts · `5` job failed · `6` job timed out · `7` job cancelled ·
@@ -298,13 +326,15 @@ and `/help <command>` for details.
 | `/projects` | remote (read) | List the projects the server exposes (one today). |
 | `/use [project]` | session | Confirm the project to work on. With one project it confirms it; another name is an error. |
 | `/status [--no-untracked]` | remote + local (read) | Remote changes grouped by Git state and operation, with local presence (`in sync`, `missing locally` or `differs locally`). |
-| `/run "task"` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. `--dry-run` checks the agent but does not run it. `--poll` polls instead of using the live stream. |
+| `/run "task"` or `/run @template key=value` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. Templates are read from client `[prompts]` configuration. |
+| `/prompts` | local (read) | List local prompt templates and the values each requires. |
 | `/jobs [id]` | remote (read) | Without an id: list jobs (id, status, age, agent, changed files). With an id: details (exit code, timings, snapshot, error). |
 | `/logs <id> [--follow [--poll]]` | remote (read) | Replay a job's output from the start; `--follow` keeps streaming until it ends (`--poll`: polling instead of the live stream). Safe to repeat after a disconnect. |
 | `/cancel <id>` | remote | Ask the server to stop a running job. |
 | `/diff [path] [--remote] [--no-untracked]` | local (read) | Unified diff of what `/pull` would change in your local files; `--remote` shows what the agent changed on the server since its last commit. Writes nothing. |
-| `/pull [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | **local** (write) | Preview, confirm and apply the remote changes to your working tree transactionally. Never touches your index or HEAD. |
+| `/pull [--job ID] [--to-branch NAME] [--as-patch FILE] [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | **local** (write) | Preview, confirm and apply remote changes transactionally. `--job` scopes to a retained job snapshot; `--to-branch` creates a local review branch; `--as-patch` writes a patch without applying it. |
 | `/undo [--dry-run] [--force] [--yes \| -y]` | **local** (write) | Restore your working tree to its state before the last `/pull`, from the backups it kept. Leaves files you changed since unless `--force`. No server contact. |
+| `/commit -m "msg" [--author "Name <email>"] [--yes \| -y]` | **local** (write) | Commit exactly the paths of the last pull in your clone. Hooks run; no server contact and nothing is pushed. |
 | `/checkpoint -m "msg" [--author "Name <email>"] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository. Never pushes. |
 | `/exit` (`/quit`) | — | Close the session. |
 
@@ -375,6 +405,9 @@ project = "C:\\dev\\my-app"          # your local clone (defaults to the current
 timeout = 120.0
 verify_tls = true
 # ca_cert
+
+[prompts]
+implement = "Implement task {task}, run its tests, and fix failures."
 ```
 
 Rules:
@@ -480,7 +513,10 @@ Run `rca doctor` first: each failing check prints the fix below.
 | Server working tree kept changing | Wait for writers and builds to finish, or ignore generated files. |
 | Snapshot exceeds limits | Raise `server.max_file_bytes` / `server.max_total_bytes`, or ignore large generated files. |
 | HTTPS certificate errors | Give the client the server's CA certificate with `--ca-cert`; its subject alternative name must match the host. |
-| `/commit` says it is not available | Use `/checkpoint -m "…"` (remote commit) or `git commit` (local). |
+| `/pull --job` says the server cannot serve job changes | Upgrade the server to 3.2 or newer, or use `/pull` for all current remote changes. |
+| `/pull --job` lists a file as skipped | That file already had changes when the job started; review it with `/pull` rather than mixing earlier and job edits. |
+| `/pull --as-patch` warns about binary or non-UTF-8 files | Those files cannot be represented in the text patch and are omitted. The patch may be partial; pull them normally or handle them separately. |
+| `/commit` says there is no pull on record | Run `/pull` first. The command commits only the latest pull recorded in this local clone. |
 | Job history is gone | History, keys and logs live in memory and are cleared when the server restarts; `/info` shows the start time. |
 | A job is stuck after a forced server kill | A Docker job can leave a container running: `docker rm -f rca-<job-id>`. |
 | Wrong `rca` runs, or an old entry point fails | Reinstall (`pip install -e .`) so the generated `rca` script matches the package. |
@@ -494,8 +530,8 @@ Run `rca doctor` first: each failing check prints the fix below.
 | `/job <id>`, `rca job` | `/logs <id> --follow`, `rca logs <id> --follow` |
 | `/jobs` | `/jobs` (and `/jobs <id>` for details) |
 | `/cd`, `rca … --project NAME` (selecting a remote project) | `/use`, `rca use` |
-| `/commit -m "…"`, `rca commit` | `/checkpoint -m "…"`, `rca checkpoint`. `/commit` no longer runs (exit 2). Use `git commit` for your clone. |
-| `POST /api/v1/commit` | `POST /api/v1/checkpoint` (the old path still answers, with a `Deprecation` header) |
+| `/commit -m "…"`, `rca commit` | In 3.0–3.1 use `/checkpoint` for remote commits; in 3.2 `/commit` commits only the last pull's paths locally. |
+| Remote `POST /api/v1/commit` | `POST /api/v1/checkpoint` (the old path still answers, with a `Deprecation` header). |
 | Exit code 3 for conflicts, 4 for server errors | Conflicts are **4**; unreachable server or rejected token is **3** |
 | `.git/git-sync/backups` | `.git/rca/backups` |
 | `[producer]` / `[consumer]`, `producer_url`, `GIT_SYNC_*` | `[server]` / `[client]`, `server_url`, `RCA_*` |
@@ -510,7 +546,7 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 
 ## Roadmap and known limitations
 
-**Known limitations in 3.1** (each has a planned release, nothing here is a regression):
+**Known limitations in 3.2** (each has a planned release, nothing here is a regression):
 
 - **One project and one agent per server.** `/projects` and `/use` work for the single project; the API already
   accepts a project name and reports agents as a list so that adding more later is not breaking.
@@ -518,16 +554,19 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
   restore a file whose backup you deleted.
 - **Jobs, idempotency keys and logs are kept in memory**, one active job per server; they are cleared when the
   server restarts.
+- `/pull --job` cannot isolate edits within a file that already had pending changes when the job started; those
+  paths are skipped and identified. The endpoint requires a server that can capture job-scoped snapshots (3.2+).
+- `--as-patch` writes text patches only. Binary and non-UTF-8 files are explicitly omitted, so a patch can be partial.
 - Submodules, nested repositories and Git LFS objects are not expanded; partial (hunk) merging, timestamps and
   permissions other than the executable bit are not transferred. Snapshots are held in memory and are not meant
   for multi-GiB transfers.
 
-**Roadmap** (planned; the 3.1 row shipped, the rest is not implemented):
+**Roadmap** (the 3.1 and 3.2 rows shipped; later releases are planned):
 
 | Release | Theme | Contents |
 |---|---|---|
 | 3.1 (shipped) | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
-| 3.2 | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a *local* `/commit`; prompt templates (`/run @implement task=T001`). |
+| 3.2 (shipped) | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a local, offline `/commit`; prompt templates (`/run @implement task=T001`). |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
 | 3.4 | Multi-project | `[projects.<name>]` registry, per-project locks, local path mapping. |
 | 3.5 | Multi-agent | `[agents.*]` configuration, a redesigned agent interface, a Claude Code adapter. |

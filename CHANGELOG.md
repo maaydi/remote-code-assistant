@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-03
+
+"Review-friendly workflow".
+
+### Added
+- `/pull --job ID` to pull the retained snapshot of one finished job without including later remote edits; the
+  server retains changes for its five most recent jobs. Files that were already modified before the job are
+  reported as skipped because their job-only content cannot be isolated safely.
+- `/pull --to-branch NAME` to create and switch to a new local review branch before applying changes. A failed
+  apply rolls back both the working tree and the newly created branch.
+- `/pull --as-patch FILE` to write a patch without touching the working tree. Binary and non-UTF-8 files are
+  reported as omitted; a patch can be partial.
+- Local `/commit -m` (and `rca commit`) to commit exactly the paths recorded by the last pull in the local clone.
+  Hooks run, the server is not contacted, and nothing is pushed. `/checkpoint` remains the remote commit command.
+- Client-side `[prompts]` templates, `/prompts`, and `/run @template key=value` for repeatable tasks.
+
+### Fixed
+- A failed job baseline capture no longer exposes the entire remote working tree as that job's changes; job-scoped
+  pulls now refuse with an explanation.
+- Local commits restore the original Git index if staging or a hook fails, so a rejected commit does not leave
+  the pulled paths staged in place of the index state from before the attempt.
+
 ## [3.1.0] - 2026-11-30
 
 "Comfortable terminal and review". Everything is additive: no command, option, exit code or `/api/v1` route changed
