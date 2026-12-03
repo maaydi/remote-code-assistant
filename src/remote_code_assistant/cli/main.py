@@ -12,9 +12,8 @@ from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import deprecated, handle_errors, mask_secret, report_deprecations
-from remote_code_assistant.client.commands.checkpoint import RESERVED_COMMIT_MESSAGE
 from remote_code_assistant.client.commands.doctor import run_standalone
-from remote_code_assistant.client.shell import open_context, run_shell
+from remote_code_assistant.client.shell import open_context, open_local_context, run_shell
 from remote_code_assistant.config import (
     LOCAL_CONFIG_NAME,
     Settings,
@@ -174,6 +173,12 @@ def _selected_command(ctx: typer.Context, remote_project: str | None, line: str)
         context.registry.dispatch(line, context)
 
 
+def _selected_local_command(ctx: typer.Context, line: str) -> None:
+    settings = _load(ctx.obj["config"], ctx.obj["overrides"])
+    with open_local_context(settings) as context:
+        context.registry.dispatch(line, context)
+
+
 def _flags(**enabled: bool) -> list[str]:
     """``dry_run=True`` -> ``--dry-run``; only the enabled ones."""
     return [f"--{name.replace('_', '-')}" for name, on in enabled.items() if on]
@@ -231,7 +236,10 @@ def status(
 @handle_errors
 def run_job(
     ctx: typer.Context,
-    task: Annotated[str | None, typer.Argument(help="Task for the agent (or use --prompt).")] = None,
+    task: Annotated[
+        list[str] | None,
+        typer.Argument(help="Task for the agent (or use --prompt), or @template with key=value arguments."),
+    ] = None,
     prompt: Annotated[str | None, typer.Option("--prompt", help="Task for the agent.")] = None,
     agent: Annotated[str | None, typer.Option("--agent", help="Agent to use; default: the server's default.")] = None,
     timeout: Annotated[int | None, typer.Option("--timeout")] = None,
@@ -242,8 +250,8 @@ def run_job(
 ) -> None:
     """Start an agent job on the server and stream its output."""
     args = ["/run"]
-    if task is not None:
-        args.append(task)
+    if task:
+        args.extend(task)
     for option, value in (
         ("--prompt", prompt), ("--agent", agent), ("--timeout", timeout), ("--model", model),
         ("--idempotency-key", idempotency_key),
@@ -251,6 +259,13 @@ def run_job(
         if value is not None:
             args.extend((option, str(value)))
     _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run, poll=poll)]))
+
+
+@app.command("prompts", cls=UniqueOptionsCommand)
+@handle_errors
+def prompts(ctx: typer.Context) -> None:
+    """List the task templates from the [prompts] section of your configuration."""
+    _selected_command(ctx, None, "/prompts")
 
 
 @app.command("jobs", cls=UniqueOptionsCommand)
@@ -289,9 +304,15 @@ def pull(
     force: Annotated[bool, typer.Option("--force")] = False,
     skip_conflicts: Annotated[bool, typer.Option("--skip-conflicts")] = False,
     untracked: Annotated[bool, typer.Option("--untracked/--no-untracked")] = True,
+    job: Annotated[str | None, typer.Option("--job", help="Pull only what this job changed.")] = None,
+    to_branch: Annotated[str | None, typer.Option("--to-branch", help="Apply on a new local branch.")] = None,
+    as_patch: Annotated[Path | None, typer.Option("--as-patch", help="Write a patch file; change nothing.")] = None,
 ) -> None:
     """Apply the remote changes to your LOCAL working tree."""
     flags = _flags(dry_run=dry_run, yes=yes, force=force, skip_conflicts=skip_conflicts, no_untracked=not untracked)
+    for name, value in (("--job", job), ("--to-branch", to_branch), ("--as-patch", as_patch)):
+        if value is not None:
+            flags.extend((name, str(value)))
     _selected_command(ctx, remote_project, join(["/pull", *flags]))
 
 
@@ -318,6 +339,21 @@ def undo(
 ) -> None:
     """Restore your LOCAL working tree to its state before the last pull."""
     _selected_command(ctx, None, join(["/undo", *_flags(dry_run=dry_run, yes=yes, force=force)]))
+
+
+@app.command("commit", cls=UniqueOptionsCommand)
+@handle_errors
+def commit(
+    ctx: typer.Context,
+    message: Annotated[str, typer.Option("--message", "-m", help="Commit message.")],
+    author: Annotated[str | None, typer.Option("--author", help='Commit identity, "Name <email>".')] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Commit, in your LOCAL clone, exactly the files the last pull wrote (hooks run; nothing is pushed)."""
+    args = ["/commit", "--message", message]
+    if author is not None:
+        args.extend(("--author", author))
+    _selected_local_command(ctx, join([*args, *_flags(yes=yes)]))
 
 
 @app.command("checkpoint", cls=UniqueOptionsCommand)
@@ -382,13 +418,6 @@ def copilot(
 def job(ctx: typer.Context, job_id: str) -> None:
     """Deprecated: use `rca logs ID --follow`."""
     _selected_command(ctx, None, join(["/job", job_id]))
-
-
-@app.command("commit", hidden=True, context_settings=_ACCEPT_ANY_ARGS)
-@handle_errors
-def commit(ctx: typer.Context) -> None:
-    """Reserved: use `rca checkpoint` (remote) or `git commit` (local)."""
-    raise ConfigurationError(RESERVED_COMMIT_MESSAGE)  # exit 2, before any config load or network call
 
 
 @app.command("config", cls=UniqueOptionsCommand)

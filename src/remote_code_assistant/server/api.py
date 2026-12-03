@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from remote_code_assistant import __version__
 from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
+from remote_code_assistant.domain.models import ChangeSet
 from remote_code_assistant.models import (
     AgentRequest,
     CapabilitiesResponse,
@@ -116,6 +117,15 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/jobs/{job_id}/changes", response_model=ChangeSet, dependencies=auth)
+    def job_changes(job_id: str) -> ChangeSet:
+        try:
+            return manager().changes(job_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/v1/jobs/{job_id}/stream", dependencies=auth)
     def stream_job(

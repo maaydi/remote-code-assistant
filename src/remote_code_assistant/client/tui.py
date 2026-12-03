@@ -123,6 +123,13 @@ class RcaCompleter(Completer):
         if resolved is None:
             return
         word = document.get_word_before_cursor(WORD=True)
+        words = text.split()
+        previous = words[-2] if word and len(words) >= 2 else (words[-1] if not word and words else "")
+        if previous == "--job":
+            for job in self.activity.jobs:
+                if short_id(job.id).startswith(word):
+                    yield Completion(short_id(job.id), start_position=-len(word), display_meta=job.status)
+            return
         if word.startswith("-"):
             for option in resolved.options():
                 if option.startswith(word):
@@ -136,6 +143,8 @@ class RcaCompleter(Completer):
             candidates = ((self.context.project, "project"),) if self.context.project else ()
         elif kind == "command":
             candidates = ((name.lstrip("/"), "") for name in registry.visible_names())
+        elif kind == "template" and word.startswith("@"):
+            candidates = ((f"@{name}", "template") for name in sorted(self.context.prompts))
         for value, meta in candidates:
             if value.startswith(word):
                 yield Completion(value, start_position=-len(word), display_meta=meta)

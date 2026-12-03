@@ -32,7 +32,7 @@ class Command(ABC):
         return False
 
     def completes(self) -> str | None:
-        """What the first argument is, for tab completion: ``"job"``, ``"project"``, ``"command"`` or None."""
+        """What the first argument is, for tab completion: ``"job"``, ``"project"``, ``"command"``, ``"template"`` or None."""
         return None
 
     def options(self) -> tuple[str, ...]:

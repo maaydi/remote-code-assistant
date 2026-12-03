@@ -42,12 +42,13 @@ class Parsed:
 
 
 def parse(
-    command: str, arguments: Sequence[str], specs: Iterable[Opt] = (), *, positionals: int = 0,
+    command: str, arguments: Sequence[str], specs: Iterable[Opt] = (), *, positionals: int | None = 0,
 ) -> Parsed:
     """Parse ``arguments`` of ``command``.
 
     Rejects unknown options, repeated options and options missing their value, and allows at most
-    ``positionals`` bare arguments. A ``--`` ends option parsing, so a prompt may start with ``-``.
+    ``positionals`` bare arguments (``None``: any number, for commands that check them themselves).
+    A ``--`` ends option parsing, so a prompt may start with ``-``.
     """
     by_name = {alias: spec for spec in specs for alias in spec.names}
     parsed = Parsed()
@@ -74,7 +75,7 @@ def parse(
             raise ConfigurationError(f"{item} requires a value")
         parsed.values[spec.name] = arguments[index]
         index += 1
-    if len(parsed.positionals) > positionals:
+    if positionals is not None and len(parsed.positionals) > positionals:
         extra = parsed.positionals[positionals]
         noun = "arguments" if positionals != 1 else "argument"
         expected = f"takes at most {positionals} {noun}" if positionals else "takes no arguments"

@@ -10,12 +10,6 @@ from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import CommitRequest
 from remote_code_assistant.sync.service import PullService
 
-RESERVED_COMMIT_MESSAGE = (
-    "'/commit' is ambiguous and is not available.\n"
-    '  To commit on the REMOTE server repository:  /checkpoint -m "message"\n'
-    "  To commit LOCALLY:                          git commit   (in your local clone)"
-)
-
 
 class Checkpoint(Command):
     """A Git commit made in the REMOTE server repository. Never pushes."""
@@ -29,8 +23,8 @@ class Checkpoint(Command):
     def documentation(self) -> str:
         return (
             '/checkpoint -m "message" [--author "Name <email>"] [--yes | -y]'
-            " - Commit changes you already pulled, in the REMOTE server repository (no push)."
-            ' Example: /checkpoint -m "Add login page"'
+            " - Commit changes you already pulled, in the REMOTE server repository (no push). For a commit in your"
+            ' LOCAL clone use /commit. Example: /checkpoint -m "Add login page"'
         )
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
@@ -78,22 +72,3 @@ class Checkpoint(Command):
             f"committed {result.commit[:7]} on {result.branch or '(detached HEAD)'}"
             f" ({result.files} file(s)). Nothing was pushed.",
         )
-
-
-class Commit(Command):
-    """Reserved: ``/commit`` meant "commit on the server", which is not what Git users expect."""
-
-    def command(self) -> str:
-        return "/commit"
-
-    def group(self) -> str:
-        return "Remote Git"
-
-    def hidden(self) -> bool:
-        return True
-
-    def documentation(self) -> str:
-        return "/commit - Reserved and not available: use /checkpoint (remote) or git commit (local)."
-
-    def execute(self, context: CommandContext, arguments: list[str]) -> None:
-        raise ConfigurationError(RESERVED_COMMIT_MESSAGE)  # exit 2, no network call

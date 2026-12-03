@@ -158,6 +158,10 @@ class HttpClient:
     def job_logs(self, job_id: str, offset: int) -> JobLogs:
         return self._request("GET", f"/api/v1/jobs/{job_id}/logs", JobLogs, params={"offset": offset})
 
+    def job_changes(self, job_id: str) -> ChangeSet:
+        """The files one job changed, with contents (``GET /api/v1/jobs/{id}/changes``, servers 3.2 and later)."""
+        return self._request("GET", f"/api/v1/jobs/{job_id}/changes", ChangeSet)
+
     def stream_job(self, job_id: str, offset: int = 0) -> Iterator[StreamEvent]:
         """Server-Sent Events of a job's output from ``offset`` (see ``/api/v1/jobs/{id}/stream``).
 

@@ -21,14 +21,13 @@ from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.path_validator import safe_join
 from remote_code_assistant.sync.applier import (
     MANIFEST_FILE,
-    META_FILE,
     UNDONE_FILE,
     FileApplier,
     backup_base,
 )
 from remote_code_assistant.sync.conflicts import Action, Conflict, DeleteAction, WriteAction
+from remote_code_assistant.sync.journal import latest_pull
 
-KIND_PULL = "pull"
 KIND_UNDO = "undo"
 
 
@@ -85,15 +84,20 @@ class UndoService:
 
     def plan(self) -> UndoPlan | None:
         """What undoing the most recent pull that is not undone yet would do; None when there is none."""
-        transaction = self._latest_pull()
-        if transaction is None:
+        record = latest_pull(self.root)
+        if record is None:
             return None
-        meta = json.loads((transaction / META_FILE).read_text(encoding="utf-8"))
+        if record.committed:
+            raise ApplyError(
+                "the last pull was already committed locally; undo it with Git instead "
+                "(git revert, or git reset if the commit is not shared)"
+            )
+        transaction = record.directory
         try:
             entries = json.loads((transaction / MANIFEST_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ApplyError(f"the record of the last pull is unreadable ({exc}); nothing can be undone") from exc
-        plan = UndoPlan(transaction, str(meta.get("created_at", "")), str(meta.get("label", "")))
+        plan = UndoPlan(transaction, record.created_at, record.label)
         # A path can appear twice (deleted, then written back): its first entry is the original state and its
         # last entry says what the pull left behind.
         first: dict[str, dict[str, Any]] = {}
@@ -128,21 +132,6 @@ class UndoService:
         return result
 
     # ------------------------------------------------------------- internals
-    def _latest_pull(self) -> Path | None:
-        backups = backup_base(self.root) / "backups"
-        if not backups.is_dir():
-            return None
-        for transaction in sorted((p for p in backups.iterdir() if p.is_dir()), reverse=True):
-            if (transaction / UNDONE_FILE).exists() or not (transaction / META_FILE).is_file():
-                continue  # undone already, or written by a release that did not journal what it left behind
-            try:
-                kind = json.loads((transaction / META_FILE).read_text(encoding="utf-8")).get("kind")
-            except (OSError, ValueError):
-                continue
-            if kind == KIND_PULL:
-                return transaction
-        return None
-
     def _item(self, transaction: Path, rel: str, original: dict[str, Any], written: str | None) -> UndoItem | None:
         kind = original["kind"]
         state, sha = _current(self.root, rel)

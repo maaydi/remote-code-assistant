@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +23,8 @@ class CommandContext:
     verify_tls: bool = True
     # What the server reported about itself, filled in lazily (see client.commands.info.load_capabilities).
     capabilities: CapabilitiesResponse | None = None
+    # ``[prompts]`` of the client configuration: name -> template text, for ``/run @name``.
+    prompts: dict[str, str] = field(default_factory=dict)
 
     @property
     def project(self) -> str | None:

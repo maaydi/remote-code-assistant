@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+
+from remote_code_assistant.config.prompts import validate_templates
 
 MiB = 1024 * 1024
 
@@ -68,9 +70,17 @@ class Settings(_Section):
     client: ClientSettings = Field(default_factory=ClientSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
+    # Client-side task templates for ``/run @name key=value``; a free-form table, not overridable by environment.
+    prompts: dict[str, str] = Field(default_factory=dict)
     # Set by the loader; neither is part of the configuration itself.
     config_file: Path | None = Field(default=None, exclude=True)
     deprecations: list[str] = Field(default_factory=list, exclude=True)
+
+    @field_validator("prompts")
+    @classmethod
+    def _valid_templates(cls, value: dict[str, str]) -> dict[str, str]:
+        validate_templates(value)
+        return value
 
     @property
     def token(self) -> str | None:

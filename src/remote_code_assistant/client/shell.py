@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
@@ -45,6 +45,19 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
             local_project=(client.project or Path.cwd()).expanduser(),
             registry=default_registry(),
             verify_tls=client.verify_tls,
+            prompts=dict(settings.prompts),
+        )
+
+
+@contextmanager
+def open_local_context(settings: Settings) -> Generator[CommandContext, None, None]:
+    """Build a command context for a local-only operation without contacting or authenticating to a server."""
+    with HttpClient("http://127.0.0.1", None) as connection:
+        yield CommandContext(
+            connection=connection,
+            local_project=(settings.client.project or Path.cwd()).expanduser(),
+            registry=default_registry(),
+            prompts=dict(settings.prompts),
         )
 
 

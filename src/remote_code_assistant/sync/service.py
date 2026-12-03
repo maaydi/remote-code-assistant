@@ -9,14 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from remote_code_assistant.client.http import HttpClient
-from remote_code_assistant.domain.enums import MODE_SYMLINK, ConflictStrategy, FileOperation
-from remote_code_assistant.domain.exceptions import ConflictError, PathValidationError
+from remote_code_assistant.domain.enums import MODE_REGULAR, MODE_SYMLINK, ConflictStrategy, FileOperation
+from remote_code_assistant.domain.exceptions import ConflictError, PathValidationError, ServerNotFoundError
 from remote_code_assistant.domain.models import ChangeSet, FileChange
 from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.path_validator import safe_join, validate_symlink_target
 from remote_code_assistant.sync.applier import FileApplier, backup_base
 from remote_code_assistant.sync.conflicts import Action, Conflict, ConflictDetector, Evaluation
-from remote_code_assistant.sync.diff import unified_diff, within
+from remote_code_assistant.sync.diff import git_patch, patch_name_is_safe, unified_diff, within
 
 
 @dataclass
@@ -58,6 +58,15 @@ class FileDelta:
     note: str | None = None  # why there is no diff to show
 
 
+@dataclass
+class PatchResult:
+    """A patch of the pending changes and the files it could not carry."""
+
+    text: str = ""
+    included: list[FileChange] = field(default_factory=list)
+    omitted: list[tuple[str, str]] = field(default_factory=list)  # (path, why)
+
+
 MAX_LOCAL_DIFF_BYTES = 10 * 1024 * 1024
 
 
@@ -66,8 +75,59 @@ class PullService:
         self.root = gitcmd.repo_root(project)
         self.client = client
 
-    def fetch(self, include_untracked: bool = True) -> ChangeSet:
-        return self.client.create_change_set(include_untracked)
+    def fetch(self, include_untracked: bool = True, job_id: str | None = None) -> ChangeSet:
+        """The remote changes to pull: the working tree's, or (``job_id``) only what that job changed."""
+        if job_id is None:
+            return self.client.create_change_set(include_untracked)
+        try:
+            return self.client.job_changes(job_id)
+        except ServerNotFoundError as exc:
+            if str(exc).endswith(": Not Found"):  # the route itself is missing, not the job
+                raise ServerNotFoundError(
+                    "the server cannot give a job's changes (it is older than 3.2): upgrade it, or use /pull"
+                ) from exc
+            raise
+
+    def patch(self, plan: SyncPlan, strategy: ConflictStrategy = ConflictStrategy.ABORT) -> PatchResult:
+        """A ``git apply``-able patch that turns the local files into the pending remote ones. Never writes."""
+        self._enforce(plan, strategy)
+        result = PatchResult()
+        parts: list[str] = []
+        for ev in sorted(plan.evaluations, key=lambda e: e.change.path):
+            change = ev.change
+            if ev.up_to_date:
+                continue
+            if ev.conflicts and strategy is ConflictStrategy.SKIP:
+                result.omitted.append((change.display, "conflicts with local changes (skipped)"))
+                continue
+            names = [name for name in (change.old_path, change.path) if name]
+            if not all(patch_name_is_safe(name) for name in names):
+                result.omitted.append((change.display, "its name cannot be written in a patch"))
+                continue
+            renamed = change.operation is FileOperation.RENAMED and change.old_path is not None
+            source = change.old_path if renamed and change.old_path else change.path
+            old, note = self._read_local(source)
+            if note:
+                result.omitted.append((change.display, note))
+                continue
+            new = change.decoded_content() if change.operation.has_content else None
+            old_mode = MODE_REGULAR
+            if old is not None:
+                old_mode = gitcmd.worktree_mode(os.lstat(safe_join(self.root, source)), change.mode)
+            # A rename whose old file is gone locally can only be written as an addition.
+            text = git_patch(
+                source if old is not None else change.path, change.path, old, new,
+                old_mode=old_mode, new_mode=change.mode or old_mode,
+            )
+            if text is None:
+                result.omitted.append((change.display, "binary or non-UTF-8 content"))
+            elif not text:
+                result.omitted.append((change.display, "differs only in a way a patch cannot show"))
+            else:
+                parts.append(text)
+                result.included.append(change)
+        result.text = "".join(parts)
+        return result
 
     def preview(self, plan: SyncPlan, selector: str = "") -> list[FileDelta]:
         """Diffs of every change a pull would make (``selector``: one file or directory). Never writes."""
@@ -139,13 +199,18 @@ class PullService:
         evaluations = ConflictDetector(self.root).evaluate(prepared)
         return SyncPlan(change_set, evaluations, warnings)
 
-    def apply(self, plan: SyncPlan, strategy: ConflictStrategy = ConflictStrategy.ABORT) -> SyncResult:
-        result = SyncResult()
+    @staticmethod
+    def _enforce(plan: SyncPlan, strategy: ConflictStrategy) -> None:
+        """Refuse the conflicts ``strategy`` does not allow past (all of them, or the ones --force cannot overwrite)."""
         conflicts = plan.conflicts
         unforceable = [c for c in conflicts if not c.forceable]
         if conflicts and (strategy is ConflictStrategy.ABORT
                           or (strategy is ConflictStrategy.FORCE and unforceable)):
             raise ConflictError(unforceable if strategy is ConflictStrategy.FORCE else conflicts)
+
+    def apply(self, plan: SyncPlan, strategy: ConflictStrategy = ConflictStrategy.ABORT) -> SyncResult:
+        result = SyncResult()
+        self._enforce(plan, strategy)
 
         actions: list[Action] = []
         for ev in plan.evaluations:

@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -16,13 +17,19 @@ from uuid import uuid4
 
 from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
-from remote_code_assistant.domain.models import ChangeSetRequest
+from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, FileChangeSummary, SkippedFile
 from remote_code_assistant.models import AgentRequest, JobLogs, JobResponse
 from remote_code_assistant.server.agents import CodingAgent
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 log = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled", "timeout"}
+# The changes of this many most recent jobs stay available for /pull --job; each can hold a full snapshot.
+KEPT_JOB_CHANGES = 5
+
+
+def _identity(change: FileChangeSummary) -> tuple[str, str, str | None, str | None]:
+    return change.path, change.operation.value, change.old_path, change.sha256
 
 
 @dataclass
@@ -34,6 +41,9 @@ class _Job:
     truncated: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
     stop_reason: str | None = None
+    # What already differed from HEAD when the job started; None when that could not be recorded.
+    baseline: set[tuple[str, str, str | None, str | None]] | None = None
+    changes: ChangeSet | None = None
 
 
 class JobManager:
@@ -49,6 +59,7 @@ class JobManager:
         self.keys: dict[str, str] = {}
         self.threads: dict[str, threading.Thread] = {}
         self.paused_reason: str | None = None
+        self._retained: deque[str] = deque()
 
     @contextmanager
     def paused(self, reason: str) -> Iterator[None]:
@@ -133,6 +144,27 @@ class JobManager:
                 next_offset=len(output), status=job.response.status,
             )
 
+    def changes(self, job_id: str) -> ChangeSet:
+        """The files this job changed, with contents. Raises ``LookupError`` (unknown/forgotten job) or
+        ``RuntimeError`` (no snapshot to give: still running, or it never produced one)."""
+        with self.lock:
+            job = self._get(job_id)
+            if job.response.status not in TERMINAL:
+                raise RuntimeError("the job has not finished yet; wait for it or follow it with /logs --follow")
+            if job.changes is not None:
+                return job.changes
+            if job.response.change_id is None:
+                raise RuntimeError("the job produced no snapshot (it was a dry run, or it stopped before the agent ran)")
+            if job.baseline is None:
+                raise RuntimeError(
+                    "the server could not capture the repository before this job, so its changes cannot be isolated; "
+                    "use /pull to review all current remote changes"
+                )
+            raise LookupError(
+                f"the changes of this job are no longer kept (the server keeps the last {KEPT_JOB_CHANGES} jobs'); "
+                "use /pull to take the current remote changes"
+            )
+
     def cancel(self, job_id: str) -> JobResponse:
         with self.lock:
             job = self._get(job_id)
@@ -184,6 +216,7 @@ class JobManager:
                 with self.lock:
                     job.response.status = "completed"
                 return
+            job.baseline = self._baseline()
             try:
                 process = self.agent.start(job.response.id, arguments, self.token or "", job.stop)
             except InterruptedError:
@@ -212,9 +245,12 @@ class JobManager:
             with self.lock:
                 job.response.exit_code = exit_code
             snapshot = self.service.create_change_set(ChangeSetRequest())
+            own = self._own_changes(job, snapshot)
             with self.lock:
                 job.response.change_id = snapshot.change_id
-                job.response.changes = snapshot.to_summary()
+                job.response.changes = own.to_summary() if own is not None else None
+                if own is not None:
+                    self._retain(job, own)
                 job.response.status = job.stop_reason or ("completed" if exit_code == 0 else "failed")
                 if exit_code != 0 and not job.stop_reason:
                     job.response.error = f"Copilot exited with code {exit_code}"
@@ -229,6 +265,55 @@ class JobManager:
         finally:
             with self.lock:
                 job.response.finished_at = datetime.now(UTC)
+
+    def _baseline(self) -> set[tuple[str, str, str | None, str | None]] | None:
+        try:
+            return {_identity(change) for change in self.service.status().files}
+        except Exception as exc:  # without it the job's changes are simply everything that differs afterwards
+            log.warning("could not record the working tree before the job: %s", exc)
+            return None
+
+    @staticmethod
+    def _own_changes(job: _Job, snapshot: ChangeSet) -> ChangeSet | None:
+        """Return job-only files; ambiguous edits to pre-existing files are reported, never included."""
+        if job.baseline is None:
+            return None
+
+        baseline_paths = {
+            os.path.normcase(path)
+            for change in job.baseline
+            for path in (change[0], change[2])
+            if path is not None
+        }
+        files = []
+        skipped = list(snapshot.skipped)
+        for change in snapshot.files:
+            if _identity(change) in job.baseline:
+                continue
+            if baseline_paths.intersection(
+                os.path.normcase(path) for path in (change.path, change.old_path) if path is not None
+            ):
+                skipped.append(SkippedFile(
+                    path=change.path,
+                    reason=(
+                        "this file already had changes before the job; /pull --job cannot isolate the job's "
+                        "content from that earlier work"
+                    ),
+                ))
+                continue
+            files.append(change)
+        return snapshot.model_copy(update={
+            "files": files,
+            "skipped": skipped,
+            "total_size": sum(change.size or 0 for change in files),
+        })
+
+    def _retain(self, job: _Job, changes: ChangeSet) -> None:
+        """Keep ``changes`` for ``/pull --job``, forgetting the oldest beyond :data:`KEPT_JOB_CHANGES` (lock held)."""
+        job.changes = changes
+        self._retained.append(job.response.id)
+        while len(self._retained) > KEPT_JOB_CHANGES:
+            self.jobs[self._retained.popleft()].changes = None
 
     def _monitor(self, job: _Job, finished: threading.Event) -> None:
         timeout = min(job.request.timeout or self.settings.timeout, self.settings.max_timeout)

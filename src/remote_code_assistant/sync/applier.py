@@ -43,6 +43,7 @@ class _JournalEntry:
 META_FILE = "meta.json"  # present in every transaction written since 3.1: {"kind", "label", "created_at"}
 MANIFEST_FILE = "manifest.json"
 UNDONE_FILE = "undone"  # marker: /undo already restored this transaction
+COMMITTED_FILE = "committed"  # marker: /commit already committed this pull; holds the commit id
 
 
 @dataclass
