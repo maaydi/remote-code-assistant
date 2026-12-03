@@ -92,7 +92,7 @@ def test_help_reads_registered_strategy_documentation(context, capsys):
     assert "Documentation from a newly registered strategy." in capsys.readouterr().out
     run_line(context, "/help pull")
     output = capsys.readouterr().out
-    assert "/pull [--dry-run]" in output and "/example" not in output
+    assert "/pull [--job id]" in output and "/example" not in output
 
 
 def test_help_groups_commands_in_documented_order_and_hides_aliases(context, capsys):
@@ -101,32 +101,32 @@ def test_help_groups_commands_in_documented_order_and_hides_aliases(context, cap
     sections = ["Session", "Inspect", "Run", "Sync", "Remote Git"]
     positions = [out.index(f"\n{name}\n") for name in sections]
     assert positions == sorted(positions)
-    for visible in ("/help", "/use", "/exit", "/projects", "/status", "/jobs", "/logs", "/run", "/cancel",
-                    "/pull", "/checkpoint"):
+    for visible in ("/help", "/use", "/exit", "/projects", "/status", "/jobs", "/logs", "/run", "/prompts", "/cancel",
+                    "/pull", "/commit", "/checkpoint"):
         assert f"  {visible} " in out or f"  {visible}\n" in out
-    for hidden in ("/fetch", "/copilot", "/job ", "/cd", "/commit", "/quit "):
+    for hidden in ("/fetch", "/copilot", "/job ", "/cd", "/quit "):
         assert f"  {hidden}" not in out
 
 
-def test_help_all_lists_deprecated_aliases_and_the_reserved_commit(context, capsys):
+def test_help_all_lists_deprecated_aliases(context, capsys):
     run_line(context, "/help --all")
     out = capsys.readouterr().out
     assert "Deprecated (removed in 4.0)" in out
     assert "/fetch -> /pull" in out and "/copilot -> /run --agent copilot" in out
     assert "/job -> /logs <id> --follow" in out and "/cd -> /use" in out
-    assert "/commit - Reserved" in out
+    assert "Reserved" not in out
 
 
 def test_help_for_a_deprecated_name_points_to_the_replacement(context, capsys):
     run_line(context, "/help fetch")
     out = capsys.readouterr().out
-    assert "/fetch is deprecated" in out and "use /pull" in out and "/pull [--dry-run]" in out
+    assert "/fetch is deprecated" in out and "use /pull" in out and "/pull [--job id]" in out
 
 
 def test_completion_offers_only_current_commands(context):
     names = context.registry.visible_names()
-    assert "/pull" in names and "/run" in names
-    assert not {"/fetch", "/copilot", "/job", "/cd", "/commit", "/quit"} & set(names)
+    assert "/pull" in names and "/run" in names and "/commit" in names
+    assert not {"/fetch", "/copilot", "/job", "/cd", "/quit"} & set(names)
 
 
 def test_registry_rejects_duplicates_and_dangling_aliases():
@@ -201,16 +201,19 @@ def test_status_falls_back_to_ungrouped_output_for_an_older_server(session, repo
     assert "Untracked:" not in out
 
 
-# -------------------------------------------------------------- reserved /commit
-@pytest.mark.parametrize("line", ["/commit", '/commit -m "x"', "/commit --yes -m x --bogus"])
-def test_commit_is_reserved_exits_2_and_never_calls_the_server(session, monkeypatch, line):
+# ------------------------------------------------------------ local /commit
+def test_commit_is_local_and_needs_a_message_before_anything_else(session, monkeypatch):
     no_network(session, monkeypatch)
-    with pytest.raises(ConfigurationError) as error:
-        run_line(session, line)
-    assert error.value.exit_code == 2
-    message = str(error.value)
-    assert "'/commit' is ambiguous and is not available." in message
-    assert '/checkpoint -m "message"' in message and "git commit" in message
+    with pytest.raises(ConfigurationError, match="requires a message"):
+        run_line(session, "/commit")
+    with pytest.raises(ConfigurationError, match="unknown option --bogus"):
+        run_line(session, '/commit -m "x" --bogus')
+
+
+def test_commit_without_a_pull_on_record_says_so_and_stays_local(session, monkeypatch, capsys):
+    no_network(session, monkeypatch)
+    run_line(session, '/commit -m "x" --yes')
+    assert "[local] nothing to commit: no /pull is on record" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------- /use
@@ -253,6 +256,28 @@ def test_run_preserves_quoted_multiline_prompt_and_replays_output(session, repo,
     out = capsys.readouterr().out
     assert f"[remote] job {JOB_ID}  agent=copilot  timeout=15s" in out
     assert "working" in out and "[remote] completed" in out
+
+
+def test_run_expands_a_configured_prompt_template(session, repo, monkeypatch):
+    session.prompts = {"implement": "Implement {task} in {area}, then run the tests."}
+    started = _stub_job(session, repo, monkeypatch, finished_job(repo))
+
+    run_line(session, "/run @implement task=T001 area='server tests' --agent other-agent")
+
+    assert started[0][0] == "other-agent"
+    assert started[0][1].prompt == "Implement T001 in server tests, then run the tests."
+
+
+@pytest.mark.parametrize("line, message", [
+    ("/run @missing task=T001", "unknown prompt template"),
+    ("/run @implement", "needs task"),
+    ("/run @implement task=T001 extra=ignored", "no placeholder"),
+    ("/run @implement task=T001 task=T002", "duplicate template argument"),
+])
+def test_run_rejects_invalid_prompt_template_arguments(session, line, message):
+    session.prompts = {"implement": "Implement {task}."}
+    with pytest.raises(ConfigurationError, match=message):
+        run_line(session, line)
 
 
 def test_run_accepts_a_task_that_starts_with_a_dash_after_double_dash(session, repo, monkeypatch):

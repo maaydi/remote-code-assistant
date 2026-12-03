@@ -68,12 +68,13 @@ def test_submission_joins_backslash_continued_lines_and_keeps_quoted_newlines():
 
 
 # ---------------------------------------------------------------- completion
-def test_command_names_complete_without_aliases_or_reserved_commands(context):
+def test_command_names_complete_without_aliases(context):
     activity = tui.Activity(context)
     assert "/pull" in names(complete(context, activity, "/pu"))
     assert "/undo" in names(complete(context, activity, "/un")) and "/diff" in names(complete(context, activity, "/di"))
     everything = names(complete(context, activity, "/"))
-    assert not {"/fetch", "/copilot", "/job", "/cd", "/commit", "/quit"} & set(everything)
+    assert not {"/fetch", "/copilot", "/job", "/cd", "/quit"} & set(everything)
+    assert "/commit" in everything
     assert set(everything) == set(context.registry.visible_names())
 
 
@@ -84,7 +85,9 @@ def test_completions_describe_the_command(context):
 
 def test_options_complete_from_the_commands_own_documentation(context):
     activity = tui.Activity(context)
-    assert names(complete(context, activity, "/pull --")) == ["--dry-run", "--force", "--skip-conflicts", "--yes", "--no-untracked"]
+    assert names(complete(context, activity, "/pull --")) == [
+        "--job", "--to-branch", "--as-patch", "--dry-run", "--force", "--skip-conflicts", "--yes", "--no-untracked",
+    ]
     assert names(complete(context, activity, "/pull --sk")) == ["--skip-conflicts"]
     assert "--remote" in names(complete(context, activity, "/diff --r"))
     assert "--follow" in names(complete(context, activity, "/logs abcd --f"))

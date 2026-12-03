@@ -66,6 +66,23 @@ def test_invalid_configuration_is_reported(tmp_path):
         load_settings(None, {"server": {"port": 70000}}, env={})
 
 
+def test_prompt_templates_load_from_client_configuration(tmp_path):
+    path = tmp_path / "prompts.toml"
+    path.write_text('[prompts]\nimplement = "Implement task {task}."\n', encoding="utf-8")
+
+    settings = load_settings(path, env={})
+
+    assert settings.prompts == {"implement": "Implement task {task}."}
+
+
+def test_invalid_prompt_template_placeholders_are_rejected(tmp_path):
+    path = tmp_path / "prompts.toml"
+    path.write_text('[prompts]\nimplement = "Implement {task!r}."\n', encoding="utf-8")
+
+    with pytest.raises(ConfigurationError, match="only plain"):
+        load_settings(path, env={})
+
+
 def test_write_settings_round_trips_windows_paths_and_quotes(tmp_path):
     path = tmp_path / "cfg" / "config.toml"
     settings = load_settings(env={}, overrides={
