@@ -12,6 +12,7 @@ from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import deprecated, handle_errors, mask_secret, report_deprecations
+from remote_code_assistant.cli.tokens import tokens_app
 from remote_code_assistant.client.commands.doctor import run_standalone
 from remote_code_assistant.client.shell import open_context, open_local_context, run_shell
 from remote_code_assistant.config import (
@@ -64,6 +65,7 @@ app = typer.Typer(
     add_completion=False,
 )
 app.command("server", cls=UniqueOptionsCommand)(server)
+app.add_typer(tokens_app)
 
 
 def _load(

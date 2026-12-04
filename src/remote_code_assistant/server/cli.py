@@ -34,6 +34,8 @@ def server(
     copilot_runtime: Annotated[str | None, typer.Option("--copilot-runtime", help="docker (default) or host (no isolation).")] = None,
     copilot_executable: Annotated[str | None, typer.Option("--copilot-executable", help="Host Copilot native executable.")] = None,
     log_level: Annotated[str, typer.Option()] = "info",
+    state_dir: Annotated[Path | None, typer.Option("--state-dir", help="Where jobs and the audit log are kept.")] = None,
+    tokens_file: Annotated[Path | None, typer.Option("--tokens-file", help="Named, scoped tokens (see rca token).")] = None,
 ) -> None:
     """Serve one Git project on the remote machine."""
     parent = ctx.obj or {}
@@ -42,13 +44,13 @@ def server(
         "server": {
             "project": project, "host": host, "port": port, "tls_cert": tls_cert, "tls_key": tls_key,
             "max_request_bytes": max_request_bytes, "max_file_bytes": max_file_bytes,
-            "max_total_bytes": max_total_bytes,
+            "max_total_bytes": max_total_bytes, "state_dir": state_dir,
         },
-        "security": {"token": token if token is not None else inherited_token},
+        "security": {"token": token if token is not None else inherited_token, "tokens_file": tokens_file},
         "copilot": {"runtime": copilot_runtime, "executable": copilot_executable},
     })
     report_deprecations(settings)
-    def app_factory(service, secret, *, max_request_bytes, tls):
+    def app_factory(service, secret, *, max_request_bytes, tls, ops):
         jobs = None
         if settings.copilot.enabled:
             for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
@@ -67,10 +69,11 @@ def server(
             )
             jobs = JobManager(
                 service, CopilotAgent(runtime, settings.copilot), settings.copilot,
-                copilot_token,
+                copilot_token, store=ops.store, notifier=ops.notifier,
             )
         return create_app(
             service, secret, max_request_bytes=max_request_bytes, jobs=jobs, copilot=settings.copilot, tls=tls,
+            tokens=ops.tokens, audit=ops.audit, rate_limit_per_minute=ops.rate_limit_per_minute,
         )
 
     serve(settings, log_level, app_factory=app_factory)

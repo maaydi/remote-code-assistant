@@ -104,4 +104,9 @@ class CapabilitiesResponse(BaseModel):
     agents: list[AgentCapability]
     limits: LimitsInfo
     tls: bool
-    started_at: datetime  # job history lives in memory and starts empty at this moment
+    started_at: datetime
+    # Additive in 3.3; older servers omit them (their job history is memory-only).
+    persistent_jobs: bool = False
+    retention_days: int | None = None
+    token_name: str | None = None
+    scopes: list[str] = Field(default_factory=list)

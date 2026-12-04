@@ -79,6 +79,8 @@ class CapabilityService:
             ),
             tls=self.tls,
             started_at=self.started_at,
+            persistent_jobs=bool(getattr(self.jobs, "persistent", False)),
+            retention_days=getattr(getattr(self.jobs, "store", None), "retention_days", None),
         )
 
     def copilot(self, *, refresh: bool = False) -> AgentCapability:

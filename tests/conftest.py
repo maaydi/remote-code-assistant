@@ -164,6 +164,8 @@ def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home.mkdir()
     monkeypatch.setenv("APPDATA", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home))
     for key in list(os.environ):
         if key.startswith(("GIT_SYNC_", "RCA_")):
             monkeypatch.delenv(key)

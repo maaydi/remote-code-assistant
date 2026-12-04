@@ -15,6 +15,8 @@ from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.authentication import MIN_TOKEN_LENGTH, generate_token
+from remote_code_assistant.security.tokens import TokenStore
+from remote_code_assistant.server.operations import build_operations
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 LABEL = "Remote Code Assistant server"
@@ -34,12 +36,14 @@ def serve(
         raise ConfigurationError("--tls-cert and --tls-key must be provided together")
 
     secret = settings.token
-    if not secret:
+    tokens_file = settings.security.tokens_file
+    file_tokens = TokenStore(None, tokens_file.expanduser()) if tokens_file else None
+    if not secret and not (file_tokens and len(file_tokens)):
         secret = generate_token()
         warn("no token configured; generated a one-time token for this session:")
         typer.secho(f"\n    {secret}\n", bold=True, err=True)
         typer.echo(f"Pass it to the client with --token or {TOKEN_ENV}.", err=True)
-    elif len(secret) < MIN_TOKEN_LENGTH:
+    elif secret and len(secret) < MIN_TOKEN_LENGTH:
         raise ConfigurationError(f"token must be at least {MIN_TOKEN_LENGTH} characters long")
 
     if not is_loopback(ss.host):
@@ -49,13 +53,16 @@ def serve(
                  "Only use this on a trusted network, or configure --tls-cert/--tls-key or an SSH tunnel.")
 
     logging.basicConfig(level=log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    operations = build_operations(settings, root, secret)
+    if operations.state_dir:
+        typer.echo(f"State (jobs, audit log): {operations.state_dir}", err=True)
     service = SnapshotService(
         root,
         max_file_bytes=ss.max_file_bytes,
         max_total_bytes=ss.max_total_bytes,
         cache_ttl_seconds=ss.cache_ttl_seconds,
     )
-    app = app_factory(service, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert))
+    app = app_factory(service, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert), ops=operations)
     scheme = "https" if ss.tls_cert else "http"
     typer.echo(f"{LABEL} serving {root} on {scheme}://{ss.host}:{ss.port}  (Ctrl+C to stop)")
     uvicorn.run(

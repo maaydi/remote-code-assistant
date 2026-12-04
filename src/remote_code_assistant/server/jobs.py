@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import io
 import logging
 import os
@@ -20,6 +21,8 @@ from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, FileChangeSummary, SkippedFile
 from remote_code_assistant.models import AgentRequest, JobLogs, JobResponse
 from remote_code_assistant.server.agents import CodingAgent
+from remote_code_assistant.server.notify import Notifier
+from remote_code_assistant.server.store import JobStore, StoredJob
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 log = logging.getLogger(__name__)
@@ -34,9 +37,14 @@ def _identity(change: FileChangeSummary) -> tuple[str, str, str | None, str | No
 
 @dataclass
 class _Job:
-    request: AgentRequest
+    # ``None`` for a job restored from the store: the prompt is deliberately never persisted.
+    request: AgentRequest | None
     response: JobResponse
+    idempotency_key: str = ""
+    request_digest: str = ""
+    restored: bool = False
     logs: io.StringIO = field(default_factory=io.StringIO)
+    log_loaded: bool = True
     output_bytes: int = 0
     truncated: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
@@ -46,20 +54,49 @@ class _Job:
     changes: ChangeSet | None = None
 
 
+def request_digest(request: AgentRequest) -> str:
+    return hashlib.sha256(request.model_dump_json().encode("utf-8")).hexdigest()
+
+
 class JobManager:
     def __init__(
         self, service: SnapshotService, agent: CodingAgent, settings: CopilotSettings, token: str | None,
+        *, store: JobStore | None = None, notifier: Notifier | None = None,
     ) -> None:
         self.service = service
         self.agent = agent
         self.settings = settings
         self.token = token
+        self.store = store
+        self.notifier = notifier
         self.lock = threading.RLock()
         self.jobs: dict[str, _Job] = {}
         self.keys: dict[str, str] = {}
         self.threads: dict[str, threading.Thread] = {}
         self.paused_reason: str | None = None
         self._retained: deque[str] = deque()
+        if store is not None:
+            self._restore(store)
+
+    def _restore(self, store: JobStore) -> None:
+        for stored in store.load():
+            job = _Job(
+                None, stored.response, stored.idempotency_key, stored.request_digest,
+                restored=True, log_loaded=False,
+            )
+            self.jobs[stored.response.id] = job
+            self.keys[stored.idempotency_key] = stored.response.id
+        if self.jobs:
+            log.info("restored %d job(s) from %s", len(self.jobs), store.directory)
+
+    @property
+    def persistent(self) -> bool:
+        return self.store is not None
+
+    def _persist(self, job: _Job) -> None:
+        """Write the job's record (lock held)."""
+        if self.store is not None:
+            self.store.save(StoredJob(job.response.model_copy(deep=True), job.idempotency_key, job.request_digest))
 
     @contextmanager
     def paused(self, reason: str) -> Iterator[None]:
@@ -90,10 +127,11 @@ class JobManager:
         if self.token and ("\n" in self.token or "\r" in self.token):
             raise ConfigurationError("COPILOT_GITHUB_TOKEN contains a newline")
         with self.lock:
+            digest = request_digest(request)
             existing = self.keys.get(request.idempotency_key)
             if existing:
                 job = self.jobs[existing]
-                if job.request != request:
+                if job.request_digest != digest:
                     raise ValueError("idempotency key was already used for a different request")
                 return job.response.model_copy(deep=True)
             if self.paused_reason:
@@ -101,17 +139,29 @@ class JobManager:
             if any(job.response.status not in TERMINAL for job in self.jobs.values()):
                 raise RuntimeError("another job is already running for this project")
             if len(self.jobs) >= self.settings.max_jobs:
-                raise RuntimeError("job history is full; restart the server to clear it")
+                if self.store is None:
+                    raise RuntimeError("job history is full; restart the server to clear it")
+                self._forget_oldest()
             job_id = uuid4().hex
             job = _Job(request, JobResponse(
                 id=job_id, project=request.project, status="pending", created_at=datetime.now(UTC),
-            ))
+            ), request.idempotency_key, digest)
             self.jobs[job_id] = job
             self.keys[request.idempotency_key] = job_id
+            self._persist(job)
             thread = threading.Thread(target=self._run, args=(job,), daemon=True, name=f"rca-{job_id}")
             self.threads[job_id] = thread
             thread.start()
             return job.response.model_copy(deep=True)
+
+    def _forget_oldest(self) -> None:
+        """Make room by dropping the oldest finished job from memory (its files go at the next start)."""
+        oldest = next(iter(self.jobs))
+        job = self.jobs.pop(oldest)
+        self.keys.pop(job.idempotency_key, None)
+        self.threads.pop(oldest, None)
+        if oldest in self._retained:
+            self._retained.remove(oldest)
 
     def shutdown(self) -> None:
         with self.lock:
@@ -124,6 +174,8 @@ class JobManager:
             thread.join(timeout=30)
             if thread.is_alive():
                 log.error("job %s did not stop during server shutdown", thread.name)
+        if self.store is not None:
+            self.store.close()
 
     def get(self, job_id: str) -> JobResponse:
         with self.lock:
@@ -136,13 +188,20 @@ class JobManager:
     def logs(self, job_id: str, offset: int) -> JobLogs:
         with self.lock:
             job = self._get(job_id)
-            output = job.logs.getvalue()
+            output = self._output(job)
             if offset > len(output):
                 raise ValueError("log offset exceeds available output")
             return JobLogs(
                 lines=[output[offset:]] if offset < len(output) else [],
                 next_offset=len(output), status=job.response.status,
             )
+
+    def _output(self, job: _Job) -> str:
+        """The job's output so far; a restored job's is read back from disk the first time it is asked for."""
+        if not job.log_loaded and self.store is not None:
+            job.logs.write(self.store.read_log(job.response.id))
+            job.log_loaded = True
+        return job.logs.getvalue()
 
     def changes(self, job_id: str) -> ChangeSet:
         """The files this job changed, with contents. Raises ``LookupError`` (unknown/forgotten job) or
@@ -155,6 +214,11 @@ class JobManager:
                 return job.changes
             if job.response.change_id is None:
                 raise RuntimeError("the job produced no snapshot (it was a dry run, or it stopped before the agent ran)")
+            if job.restored:
+                raise LookupError(
+                    "the changes of this job were not kept across a server restart; "
+                    "use /pull to take the current remote changes"
+                )
             if job.baseline is None:
                 raise RuntimeError(
                     "the server could not capture the repository before this job, so its changes cannot be isolated; "
@@ -185,25 +249,36 @@ class JobManager:
         with self.lock:
             if notice:
                 job.logs.write(text)
+                self._persist_output(job, text)
                 return
             if job.truncated:
                 return
             remaining = self.settings.max_output_bytes - job.output_bytes
             data = text.encode("utf-8")
-            job.logs.write(data[:remaining].decode("utf-8", "ignore"))
+            kept = data[:remaining].decode("utf-8", "ignore")
+            job.logs.write(kept)
             job.output_bytes += min(len(data), remaining)
             if len(data) > remaining:
+                kept += "\n[output truncated by server]\n"
                 job.logs.write("\n[output truncated by server]\n")
                 job.truncated = True
+            self._persist_output(job, kept)
+
+    def _persist_output(self, job: _Job, text: str) -> None:
+        if self.store is not None and text:
+            self.store.append_log(job.response.id, text)
 
     def _run(self, job: _Job) -> None:
+        request = job.request
+        assert request is not None
         try:
             with self.lock:
                 if job.stop.is_set():
                     job.response.status = "cancelled"
                     return
                 job.response.status = "running"
-            version, arguments = self.agent.prepare(job.request.prompt, job.request.model)
+                self._persist(job)
+            version, arguments = self.agent.prepare(request.prompt, request.model)
             with self.lock:
                 job.response.version = version
             self._append(job, f"Copilot version: {version}\n")
@@ -211,7 +286,7 @@ class JobManager:
                 with self.lock:
                     job.response.status = "cancelled"
                 return
-            if job.request.dry_run:
+            if request.dry_run:
                 self._append(job, "Dry run: Copilot was not started.\n")
                 with self.lock:
                     job.response.status = "completed"
@@ -265,6 +340,12 @@ class JobManager:
         finally:
             with self.lock:
                 job.response.finished_at = datetime.now(UTC)
+                self._persist(job)
+                finished = job.response.model_copy(deep=True)
+            if self.store is not None:
+                self.store.close_log(job.response.id)
+            if self.notifier is not None:
+                self.notifier.job_finished(finished)
 
     def _baseline(self) -> set[tuple[str, str, str | None, str | None]] | None:
         try:
@@ -316,6 +397,7 @@ class JobManager:
             self.jobs[self._retained.popleft()].changes = None
 
     def _monitor(self, job: _Job, finished: threading.Event) -> None:
+        assert job.request is not None
         timeout = min(job.request.timeout or self.settings.timeout, self.settings.max_timeout)
         deadline = time.monotonic() + timeout
         while not finished.wait(0.25):

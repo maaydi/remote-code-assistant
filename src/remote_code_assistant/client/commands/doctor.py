@@ -41,7 +41,11 @@ def render(report: DoctorReport, *, as_json: bool) -> None:
     output.secho(f"\n{summary}", fg=output.status_color("ok" if report.ok else "fail"))
     if report.server_started_at is not None:
         started = report.server_started_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-        output.echo(f"Server started {started}; its job history is cleared when it restarts.")
+        history = (
+            "its job history is kept across restarts." if report.server_persistent_jobs
+            else "its job history is cleared when it restarts."
+        )
+        output.echo(f"Server started {started}; {history}")
 
 
 def finish(report: DoctorReport, *, as_json: bool) -> None:

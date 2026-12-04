@@ -226,10 +226,15 @@ class Jobs(Command):
             self._details(job)
             return
         jobs = context.connection.jobs().jobs
+        capabilities = context.capabilities  # already fetched by the banner; no extra request here
+        if capabilities is not None and capabilities.persistent_jobs:
+            note = f"history is kept across restarts for {capabilities.retention_days} days"
+        else:
+            note = "history is cleared when the server restarts"
         if not jobs:
-            output.say(output.REMOTE, "no jobs (history is cleared when the server restarts).")
+            output.say(output.REMOTE, f"no jobs ({note}).")
             return
-        output.say(output.REMOTE, f"{len(jobs)} job(s) (history is cleared when the server restarts):")
+        output.say(output.REMOTE, f"{len(jobs)} job(s) ({note}):")
         console = output.rich_console()
         if console is not None:
             _jobs_table(console, jobs)

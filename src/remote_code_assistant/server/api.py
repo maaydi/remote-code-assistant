@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
@@ -24,7 +24,8 @@ from remote_code_assistant.models import (
     JobsResponse,
     ProjectsResponse,
 )
-from remote_code_assistant.security.authentication import TokenAuthenticator
+from remote_code_assistant.security.tokens import CHECKPOINT, READ, RUN, TokenStore
+from remote_code_assistant.server.audit import AuditLog
 from remote_code_assistant.server.capabilities import COPILOT, CapabilityService
 from remote_code_assistant.server.commit import CommitService
 from remote_code_assistant.server.jobs import JobManager
@@ -37,8 +38,9 @@ _COMMIT_DEPRECATION = {"Deprecation": "true", "Link": '</api/v1/checkpoint>; rel
 
 
 def create_app(
-    service: SnapshotService, token: str, *, max_request_bytes: int = 1024 * 1024,
+    service: SnapshotService, token: str | None, *, max_request_bytes: int = 1024 * 1024,
     jobs: JobManager | None = None, copilot: CopilotSettings | None = None, tls: bool = False,
+    tokens: TokenStore | None = None, audit: AuditLog | None = None, rate_limit_per_minute: int = 0,
 ) -> FastAPI:
     name = service.root.name
     capabilities = CapabilityService(
@@ -65,10 +67,12 @@ def create_app(
         service_name="remote-code-assistant-server",
         version=__version__,
         lifespan=lifespan,
+        tokens=tokens, audit=audit, rate_limit_per_minute=rate_limit_per_minute,
     )
     app.title = "Remote Code Assistant Server"
+    require = app.state.require
 
-    @app.get("/api/v1/projects", response_model=ProjectsResponse, dependencies=[Depends(TokenAuthenticator(token))])
+    @app.get("/api/v1/projects", response_model=ProjectsResponse, dependencies=require(READ, project=False))
     def projects() -> ProjectsResponse:
         return ProjectsResponse(projects=[name])
 
@@ -77,15 +81,22 @@ def create_app(
             raise HTTPException(status_code=503, detail="Copilot execution is disabled on the server")
         return jobs
 
-    auth = [Depends(TokenAuthenticator(token))]
+    read = require(READ, project=False)
+    run = require(RUN, project=False)
+    checkpoints = require(CHECKPOINT, project=False)
 
-    @app.get("/api/v1/capabilities", response_model=CapabilitiesResponse, dependencies=auth)
-    def get_capabilities(refresh: bool = False) -> CapabilitiesResponse:
-        return capabilities.capabilities(refresh=refresh)
+    @app.get("/api/v1/capabilities", response_model=CapabilitiesResponse, dependencies=read)
+    def get_capabilities(
+        request: Request, refresh: bool = False,
+    ) -> CapabilitiesResponse:
+        response = capabilities.capabilities(refresh=refresh)
+        actor = getattr(request.state, "actor", None)
+        scopes = app.state.tokens.scopes_of(actor) if actor else []
+        return response.model_copy(update={"token_name": actor, "scopes": scopes})
 
     # One route for every agent (``/agents/copilot/execute`` is simply the copilot case). Choosing the
     # agent is the only thing the route knows about providers; everything else is the job manager's.
-    @app.post("/api/v1/agents/{agent}/execute", response_model=JobResponse, status_code=202, dependencies=auth)
+    @app.post("/api/v1/agents/{agent}/execute", response_model=JobResponse, status_code=202, dependencies=run)
     def execute(agent: str, request: AgentRequest) -> JobResponse:
         if agent != COPILOT:
             raise HTTPException(status_code=404, detail=f"unknown agent: {agent}")
@@ -98,18 +109,18 @@ def create_app(
         except ConfigurationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.get("/api/v1/jobs", response_model=JobsResponse, dependencies=auth)
+    @app.get("/api/v1/jobs", response_model=JobsResponse, dependencies=read)
     def list_jobs() -> JobsResponse:
         return JobsResponse(jobs=manager().list())
 
-    @app.get("/api/v1/jobs/{job_id}", response_model=JobResponse, dependencies=auth)
+    @app.get("/api/v1/jobs/{job_id}", response_model=JobResponse, dependencies=read)
     def get_job(job_id: str) -> JobResponse:
         try:
             return manager().get(job_id)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @app.get("/api/v1/jobs/{job_id}/logs", response_model=JobLogs, dependencies=auth)
+    @app.get("/api/v1/jobs/{job_id}/logs", response_model=JobLogs, dependencies=read)
     def job_logs(job_id: str, offset: int = Query(default=0, ge=0)) -> JobLogs:
         try:
             return manager().logs(job_id, offset)
@@ -118,7 +129,7 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.get("/api/v1/jobs/{job_id}/changes", response_model=ChangeSet, dependencies=auth)
+    @app.get("/api/v1/jobs/{job_id}/changes", response_model=ChangeSet, dependencies=read)
     def job_changes(job_id: str) -> ChangeSet:
         try:
             return manager().changes(job_id)
@@ -127,7 +138,7 @@ def create_app(
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @app.get("/api/v1/jobs/{job_id}/stream", dependencies=auth)
+    @app.get("/api/v1/jobs/{job_id}/stream", dependencies=read)
     def stream_job(
         job_id: str,
         offset: int | None = Query(default=None, ge=0),
@@ -153,7 +164,7 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse, dependencies=auth)
+    @app.post("/api/v1/jobs/{job_id}/cancel", response_model=JobResponse, dependencies=run)
     def cancel_job(job_id: str) -> JobResponse:
         try:
             return manager().cancel(job_id)
@@ -174,11 +185,11 @@ def create_app(
         except GitCommandError as exc:
             raise HTTPException(status_code=422, detail=f"git commit failed: {exc.stderr}") from exc
 
-    @app.post("/api/v1/checkpoint", response_model=CommitResponse, dependencies=auth)
+    @app.post("/api/v1/checkpoint", response_model=CommitResponse, dependencies=checkpoints)
     def checkpoint(request: CommitRequest) -> CommitResponse:
         return run_commit(request)
 
-    @app.post("/api/v1/commit", response_model=CommitResponse, dependencies=auth, deprecated=True)
+    @app.post("/api/v1/commit", response_model=CommitResponse, dependencies=checkpoints, deprecated=True)
     def commit(request: CommitRequest, response: Response) -> CommitResponse:
         try:
             result = run_commit(request)

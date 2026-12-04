@@ -4,6 +4,7 @@ from remote_code_assistant.config.loader import load_settings, render_toml, writ
 from remote_code_assistant.config.models import (
     ClientSettings,
     CopilotSettings,
+    NotificationSettings,
     SecuritySettings,
     ServerSettings,
     Settings,
@@ -14,6 +15,7 @@ __all__ = [
     "LOCAL_CONFIG_NAME",
     "ClientSettings",
     "CopilotSettings",
+    "NotificationSettings",
     "SecuritySettings",
     "ServerSettings",
     "Settings",

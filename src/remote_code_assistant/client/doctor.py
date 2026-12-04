@@ -48,7 +48,7 @@ class DoctorReport:
     server_url: str | None
     server_version: str | None = None
     server_started_at: datetime | None = None
-
+    server_persistent_jobs: bool = False
     @property
     def ok(self) -> bool:
         """Warnings are fine; any failed check is not."""
@@ -150,6 +150,7 @@ class _Run:
             server_url=self.server_url,
             server_version=self.health.version if self.health else None,
             server_started_at=caps.started_at if caps else None,
+            server_persistent_jobs=bool(caps and caps.persistent_jobs),
         )
 
     # 1 ---------------------------------------------------------------- server

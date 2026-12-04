@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from typing import Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -25,7 +26,9 @@ from remote_code_assistant.domain.models import (
     ErrorResponse,
     HealthResponse,
 )
-from remote_code_assistant.security.authentication import TokenAuthenticator
+from remote_code_assistant.security.ratelimit import RateLimiter
+from remote_code_assistant.security.tokens import READ, ScopedAuthenticator, TokenStore
+from remote_code_assistant.server.audit import AuditLog, AuditMiddleware
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 log = logging.getLogger(__name__)
@@ -86,20 +89,25 @@ async def _empty_receive() -> Message:
 
 _ERRORS = {
     401: {"model": ErrorResponse, "description": "Missing or invalid token"},
+    403: {"model": ErrorResponse, "description": "The token lacks the required scope"},
     409: {"model": ErrorResponse, "description": "Working tree changed during snapshot"},
     413: {"model": ErrorResponse, "description": "Request or snapshot too large"},
+    429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
 }
 
 
 def create_sync_app(
     service: SnapshotService,
-    token: str,
+    token: str | None,
     *,
     max_request_bytes: int = 1024 * 1024,
     project_dependency: Callable[..., None] | None = None,
     service_name: str = "remote-code-assistant-server",
     version: str = __version__,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
+    tokens: TokenStore | None = None,
+    audit: AuditLog | None = None,
+    rate_limit_per_minute: int = 0,
 ) -> FastAPI:
     app = FastAPI(
         title="Remote Code Assistant Server",
@@ -110,10 +118,23 @@ def create_sync_app(
         openapi_url=None,  # do not advertise the API surface to unauthenticated clients
     )
     app.add_middleware(RequestSizeLimitMiddleware, max_bytes=max_request_bytes)
-    auth = Depends(TokenAuthenticator(token))
-    protected = [auth]
-    if project_dependency is not None:
-        protected.append(Depends(project_dependency))
+    if audit is not None:
+        app.add_middleware(AuditMiddleware, audit=audit)  # outermost: sees rejected requests too
+    store = tokens if tokens is not None else TokenStore(token)
+    limiter = RateLimiter(rate_limit_per_minute) if rate_limit_per_minute > 0 else None
+    # Failed logins are counted per client address, so guessing tokens is throttled even without a valid one.
+    failures = RateLimiter(max(10, rate_limit_per_minute // 10)) if limiter is not None else None
+
+    def require(scope: str | None, *, project: bool = True) -> list[Any]:
+        """The dependencies guarding a route that needs ``scope`` (``None``: any valid token)."""
+        dependencies: list[Any] = [Depends(ScopedAuthenticator(store, scope, limiter, failures))]
+        if project and project_dependency is not None:
+            dependencies.append(Depends(project_dependency))
+        return dependencies
+
+    app.state.require = require
+    app.state.tokens = store
+    protected = require(READ)
 
     @app.exception_handler(ConcurrentModificationError)
     async def _concurrent(_: Request, exc: ConcurrentModificationError) -> JSONResponse:

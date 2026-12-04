@@ -84,7 +84,12 @@ class Info(Command):
         ]
         if capabilities is not None:
             started = capabilities.started_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-            rows.append(("Started", f"{started}   (job history is cleared when the server restarts)"))
+            if capabilities.persistent_jobs:
+                rows.append(("Started", f"{started}   (job history is kept across restarts)"))
+            else:
+                rows.append(("Started", f"{started}   (job history is cleared when the server restarts)"))
+            if capabilities.token_name:
+                rows.append(("Token", f"{capabilities.token_name}{dot}scopes: {', '.join(capabilities.scopes) or 'none'}"))
         rows.append(("Project", f"{context.require_project()}  ->  {context.local_project}"))
         rows.append(("Agent", agent_summary(capabilities)))
         if capabilities is not None:

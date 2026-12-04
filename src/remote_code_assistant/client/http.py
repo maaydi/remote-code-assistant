@@ -220,6 +220,13 @@ class HttpClient:
             raise AuthenticationError(
                 f"{SERVICE_LABEL} rejected the token (HTTP 401); check --token / {TOKEN_ENV}"
             )
+        if response.status_code == 403:
+            raise AuthenticationError(f"{SERVICE_LABEL} refused this action: {self._detail(response)}")
+        if response.status_code == 429:
+            wait = response.headers.get("Retry-After")
+            raise ServerError(
+                f"{SERVICE_LABEL} is rate limiting this client" + (f"; retry in {wait}s" if wait else "")
+            )
         if response.status_code == 409:
             raise RemoteConcurrentModificationError(f"{SERVICE_LABEL}: {self._detail(response)}")
         if response.status_code == 404:
