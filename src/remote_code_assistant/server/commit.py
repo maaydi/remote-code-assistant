@@ -45,5 +45,7 @@ class CommitService:
                 for path in (change.path, change.old_path if change.operation is FileOperation.RENAMED else None)
                 if path
             })
-            commit = commit_paths(root, paths, request.message, identity, where="the server")
+            commit = commit_paths(
+                root, paths, request.message, identity, where="the server", no_verify=request.no_verify
+            )
             return CommitResponse(commit=commit, branch=gitcmd.current_branch(root), files=len(request.files))

@@ -17,8 +17,11 @@ from remote_code_assistant.sync.localcommit import LocalCommitService
 from remote_code_assistant.sync.service import PullService
 
 PULLED_PATHS = [
-    "src/api/new_route.py", "src/api/old_route.py", "src/brand_new/feature.py",
-    "src/legacy/old_service.py", "src/services/user_service.py",
+    "src/api/new_route.py",
+    "src/api/old_route.py",
+    "src/brand_new/feature.py",
+    "src/legacy/old_service.py",
+    "src/services/user_service.py",
 ]
 
 
@@ -71,10 +74,15 @@ def test_commit_takes_exactly_the_pulled_files_and_leaves_other_local_work_alone
     assert outcome.files == len(PULLED_PATHS) and outcome.branch == "main"
     assert git(local, "rev-parse", "HEAD").strip() == outcome.commit
     changed = git(local, "show", "--no-renames", "--name-status", "--format=", "HEAD").split("\n")
-    assert sorted(line for line in changed if line) == sorted([
-        "A\tsrc/api/new_route.py", "D\tsrc/api/old_route.py", "A\tsrc/brand_new/feature.py",
-        "D\tsrc/legacy/old_service.py", "M\tsrc/services/user_service.py",
-    ])
+    assert sorted(line for line in changed if line) == sorted(
+        [
+            "A\tsrc/api/new_route.py",
+            "D\tsrc/api/old_route.py",
+            "A\tsrc/brand_new/feature.py",
+            "D\tsrc/legacy/old_service.py",
+            "M\tsrc/services/user_service.py",
+        ]
+    )
     assert git(local, "status", "--porcelain") == "?? notes.txt\n"
 
 
@@ -116,6 +124,7 @@ def test_a_hook_can_refuse_the_commit_and_the_pull_stays_committable(pulled, tmp
     log = tmp_path / "hook.log"
     hook = local / ".git" / "hooks" / "pre-commit"
     hook.write_bytes(f'#!/bin/sh\necho ran >> "{log.as_posix()}"\nexit 1\n'.encode())
+    hook.chmod(0o755)  # git ignore non-executable hooks on POSIX
     head = git(local, "rev-parse", "HEAD").strip()
     service = LocalCommitService(local)
 
@@ -142,6 +151,7 @@ def test_a_rejected_hook_does_not_change_previously_staged_content(pulled):
     write(local, path, pulled_content)
     hook = local / ".git" / "hooks" / "pre-commit"
     hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)  # git ignore non-executable hooks on POSIX
 
     with pytest.raises(GitCommandError):
         LocalCommitService(local).commit(LocalCommitService(local).plan(), "blocked")
@@ -242,10 +252,18 @@ def test_commit_command_refuses_to_commit_the_same_pull_twice(pulled, capsys):
 
 def test_rca_commit_does_not_need_a_reachable_server(pulled):
     _, local = pulled
-    result = CliRunner().invoke(app, [
-        "--server", "http://127.0.0.1:1", "--project", str(local),
-        "commit", "-m", "offline local commit", "--yes",
-    ])
+    result = CliRunner().invoke(
+        app,
+        [
+            "--server",
+            "http://127.0.0.1:1",
+            "--project",
+            str(local),
+            "commit",
+            "-m",
+            "offline local commit",
+            "--yes",
+        ],
+    )
     assert result.exit_code == 0, result.output
     assert git(local, "log", "-1", "--format=%s") == "offline local commit\n"
-

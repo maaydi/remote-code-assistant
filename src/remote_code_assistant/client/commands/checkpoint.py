@@ -22,15 +22,17 @@ class Checkpoint(Command):
 
     def documentation(self) -> str:
         return (
-            '/checkpoint -m "message" [--author "Name <email>"] [--yes | -y]'
-            " - Commit changes you already pulled, in the REMOTE server repository (no push). For a commit in your"
-            ' LOCAL clone use /commit. Example: /checkpoint -m "Add login page"'
+            '/checkpoint -m "message" [--author "Name <email>"] [--no-verify] [--yes | -y]'
+            " - Commit changes you already pulled, in the REMOTE server repository (no push). --no-verify skips"
+            " the server's Git hooks. For a commit in your LOCAL clone use /commit."
+            ' Example: /checkpoint -m "Add login page"'
         )
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/checkpoint", arguments, [
-            option("--message", "-m"), option("--author"), flag("--yes", "-y"),
+            option("--message", "-m"), option("--author"), flag("--no-verify"), flag("--yes", "-y"),
         ])
+        no_verify = parsed.has("--no-verify")
         message = parsed.get("--message") or ""
         if not message.strip():
             raise ConfigurationError('/checkpoint requires a message: /checkpoint -m "message"')
@@ -54,7 +56,7 @@ class Checkpoint(Command):
         try:
             request = CommitRequest(
                 project=project, message=message, author=parsed.get("--author"),
-                head=snapshot.repository.head, files=snapshot.to_summary().files,
+                head=snapshot.repository.head, files=snapshot.to_summary().files, no_verify=no_verify,
             )
         except ValidationError as exc:
             raise ConfigurationError(f"invalid /checkpoint arguments: {exc}") from exc
@@ -66,6 +68,14 @@ class Checkpoint(Command):
         if not parsed.has("--yes") and not output.confirm(question):
             output.echo("Aborted. Nothing was committed.")
             raise typer.Exit(1)
+        if no_verify:
+            output.say(output.REMOTE, "skipping the server's Git hooks (--no-verify).")
+        else:
+            output.say(
+                output.REMOTE,
+                "committing; the server's Git hooks (for example pre-commit) run first and may take a while."
+                " If this times out, retry with --no-verify to skip them.",
+            )
         result = context.connection.commit(request)
         output.ok(
             output.REMOTE,

@@ -1,6 +1,6 @@
 """Committing a fixed set of paths; shared by the server's ``/checkpoint`` and the client's local ``/commit``.
 
-Never pushes, and never bypasses hooks: ``git commit`` runs them exactly as it does for the user.
+Never pushes. Hooks run exactly as they do for the user unless the caller explicitly asks for ``no_verify``.
 """
 
 from __future__ import annotations
@@ -30,11 +30,15 @@ def author_identity(author: str | None) -> list[str]:
     return ["-c", f"user.name={match[1].strip()}", "-c", f"user.email={match[2]}"]
 
 
-def commit_paths(root: Path, paths: list[str], message: str, identity: list[str], *, where: str) -> str:
+def commit_paths(
+    root: Path, paths: list[str], message: str, identity: list[str], *, where: str, no_verify: bool = False
+) -> str:
     """Stage exactly ``paths`` (additions, edits and removals) and commit only them; returns the new commit id.
 
     ``where`` names the machine in the "identity not configured" hint, for example ``"the server"``.
+    ``no_verify`` skips the pre-commit and commit-msg hooks (``git commit --no-verify``).
     """
+    verify = ["--no-verify"] if no_verify else []
     paths = sorted(set(paths))
     present = [path for path in paths if os.path.lexists(root / path)]
     removed = [path for path in paths if path not in present]
@@ -48,7 +52,7 @@ def commit_paths(root: Path, paths: list[str], message: str, identity: list[str]
             gitcmd.run_git(root, "rm", "-q", "--cached", "--ignore-unmatch", *options, input=_nul(removed))
         if present:
             gitcmd.run_git(root, "add", "--all", *options, input=_nul(present))
-        gitcmd.run_git(root, *identity, "commit", "--quiet", "--only", "-m", message, *options, input=_nul(paths))
+        gitcmd.run_git(root, *identity, "commit", "--quiet", "--only", *verify, "-m", message, *options, input=_nul(paths))
     except BaseException as exc:
         try:
             if original_index is None:

@@ -66,6 +66,7 @@ class CommitRequest(BaseModel):
     author: str | None = Field(default=None, min_length=1, max_length=256)
     head: str | None = None
     files: list[FileChangeSummary] = Field(min_length=1)
+    no_verify: bool = False
 
 
 class CommitResponse(BaseModel):

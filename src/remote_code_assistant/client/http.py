@@ -192,7 +192,9 @@ class HttpClient:
         return self._request("POST", f"/api/v1/jobs/{job_id}/cancel", JobResponse)
 
     def commit(self, request: CommitRequest) -> CommitResponse:
-        return self._request("POST", "/api/v1/checkpoint", CommitResponse, json=request.model_dump(mode="json"))
+        # Omit the default so servers older than ``no_verify`` (whose model forbids extra fields) still accept it.
+        body = request.model_dump(mode="json", exclude={"no_verify"} if not request.no_verify else None)
+        return self._request("POST", "/api/v1/checkpoint", CommitResponse, json=body)
 
     # ------------------------------------------------------------- internals
     def _request(self, method: str, path: str, model: type[M], **kwargs: Any) -> M:

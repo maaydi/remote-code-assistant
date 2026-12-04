@@ -363,12 +363,15 @@ def checkpoint(
     message: Annotated[str, typer.Option("--message", "-m", help="Commit message.")],
     remote_project: ProjectArgument = None,
     author: Annotated[str | None, typer.Option("--author", help='Commit identity, "Name <email>".')] = None,
+    no_verify: Annotated[bool, typer.Option("--no-verify", help="Skip the server's Git hooks.")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
     """Commit already-pulled changes in the REMOTE server repository (no push)."""
     args = ["/checkpoint", "--message", message]
     if author is not None:
         args.extend(("--author", author))
+    if no_verify:
+        args.append("--no-verify")
     _selected_command(ctx, remote_project, join([*args, *_flags(yes=yes)]))
 
 

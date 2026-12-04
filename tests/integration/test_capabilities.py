@@ -274,3 +274,36 @@ def test_the_client_uses_the_checkpoint_route(repo):
     with HttpClient("http://testserver", TOKEN, http_client=TestClient(app)) as client:
         client.commit(request)
     assert paths[-1] == "/api/v1/checkpoint"
+
+
+def test_checkpoint_runs_server_hooks_unless_no_verify_is_requested(repo):
+    from remote_code_assistant.client.http import HttpClient
+    from remote_code_assistant.domain.exceptions import ServerError
+    from remote_code_assistant.models import CommitRequest
+
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    write(repo, "a.txt", "one")
+    app = create_app(make_service(repo), TOKEN)
+    bodies = []
+
+    @app.middleware("http")
+    async def record(request, call_next):
+        if request.url.path == "/api/v1/checkpoint":
+            bodies.append(await request.json())
+        return await call_next(request)
+
+    api = TestClient(app)
+    head = git(repo, "rev-parse", "HEAD").strip()
+    with HttpClient("http://testserver", TOKEN, http_client=api) as client:
+        request = CommitRequest.model_validate(_commit_body(api, repo))
+        with pytest.raises(ServerError, match="git commit failed"):
+            client.commit(request)
+        assert git(repo, "rev-parse", "HEAD").strip() == head
+        assert "no_verify" not in bodies[-1]  # omitted by default so older servers still accept the request
+
+        client.commit(request.model_copy(update={"no_verify": True}))
+    assert bodies[-1]["no_verify"] is True
+    assert git(repo, "rev-parse", "HEAD").strip() != head
+    assert git(repo, "status", "--porcelain") == ""

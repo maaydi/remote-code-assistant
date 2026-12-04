@@ -275,7 +275,9 @@ To make sure you checkpoint exactly what you reviewed:
 
 The server's Git identity is used by default; if none is configured, pass `--author "Name <email>"`.
 Repository hooks run normally; if a hook rejects the commit, the verified paths stay staged on the server and
-nothing is committed. Undo on the server with Git (for example `git reset --soft HEAD~1`).
+nothing is committed. Hooks such as a slow `pre-commit` can outlast the client's request timeout (`timeout` in
+the client configuration, default 120 s); pass `--no-verify` to skip the server's hooks for that checkpoint.
+Undo on the server with Git (for example `git reset --soft HEAD~1`).
 
 ### The same thing in scripts
 
@@ -335,7 +337,7 @@ and `/help <command>` for details.
 | `/pull [--job ID] [--to-branch NAME] [--as-patch FILE] [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | **local** (write) | Preview, confirm and apply remote changes transactionally. `--job` scopes to a retained job snapshot; `--to-branch` creates a local review branch; `--as-patch` writes a patch without applying it. |
 | `/undo [--dry-run] [--force] [--yes \| -y]` | **local** (write) | Restore your working tree to its state before the last `/pull`, from the backups it kept. Leaves files you changed since unless `--force`. No server contact. |
 | `/commit -m "msg" [--author "Name <email>"] [--yes \| -y]` | **local** (write) | Commit exactly the paths of the last pull in your clone. Hooks run; no server contact and nothing is pushed. |
-| `/checkpoint -m "msg" [--author "Name <email>"] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository. Never pushes. |
+| `/checkpoint -m "msg" [--author "Name <email>"] [--no-verify] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository (`--no-verify` skips its hooks). Never pushes. |
 | `/exit` (`/quit`) | — | Close the session. |
 
 Option rules are the same everywhere: unknown, repeated or valueless options are rejected. A task that begins with

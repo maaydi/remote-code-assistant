@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- `/checkpoint --no-verify` (and `rca checkpoint --no-verify`) skips the server's Git hooks, for repositories
+  whose pre-commit hooks take longer than the client's request timeout. Without it, `/checkpoint` notes that
+  hooks are running and may take a while. Older servers are unaffected: the field is only sent when set.
+
 ## [3.2.0] - 2026-12-03
 
 "Review-friendly workflow".
