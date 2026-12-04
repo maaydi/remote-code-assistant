@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [3.3.0]
+
+"Operate it like a service". See `docs/operations.md`.
+
+### Added
+- Job and log persistence (append-only JSONL under a state directory outside the project) with retention
+  (`retention_days`); jobs interrupted by a restart are marked `failed` (`INTERRUPTED`). `/jobs` and `/doctor`
+  no longer say history is cleared on restart when persistence is on.
+- Audit log (`audit.jsonl`): who, when, what; no request or response content.
+- Scoped tokens (`read`, `run`, `checkpoint`) via a token file and `rca token create|rotate|revoke|list`;
+  changes apply without a restart. `RCA_TOKEN` keeps all scopes.
+- Rate limiting and failed-login lockout (429 with `Retry-After`).
+- Completion notifications through a generic webhook or ntfy (`[notifications]`).
+- systemd unit and Windows service installer (`docs/`); untested on a real service manager.
+
 ### Added
 - `/checkpoint --no-verify` (and `rca checkpoint --no-verify`) skips the server's Git hooks, for repositories
   whose pre-commit hooks take longer than the client's request timeout. Without it, `/checkpoint` notes that
