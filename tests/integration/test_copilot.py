@@ -17,6 +17,7 @@ from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.domain.enums import FusionTier
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import ClientMetadata
 from remote_code_assistant.server.agents import CopilotAgent
@@ -36,7 +37,7 @@ class FakeHostRuntime(HostRuntime):
         self.executable = sys.executable
         return "fake host", (
             "--prompt --allow-tool --no-ask-user --disable-builtin-mcps "
-            "--no-auto-update --secret-env-vars --stream"
+            "--no-auto-update --secret-env-vars --stream --model --allow-all --fusion-tier"
         )
 
     def start(self, job_id, arguments, token, stop):
@@ -173,8 +174,13 @@ def test_token_requirement_is_not_removed_for_docker_jobs(repo):
         ).status_code == 422
 
 
-@pytest.mark.parametrize("delay,cancel,expected", [(0, False, "completed"), (20, True, "cancelled"), (20, False, "timeout")])
-def test_host_jobs_use_existing_profile_and_live_repository(repo, tmp_path, monkeypatch, delay, cancel, expected):
+@pytest.mark.parametrize("delay,cancel,expected,options", [
+    (0, False, "completed", {}),
+    (0, False, "completed", {"model": "fusion", "allow_all": True, "fusion_tier": "high"}),
+    (20, True, "cancelled", {}),
+    (20, False, "timeout", {}),
+])
+def test_host_jobs_use_existing_profile_and_live_repository(repo, tmp_path, monkeypatch, delay, cancel, expected, options):
     import json
 
     profile = tmp_path / "copilot-profile"
@@ -192,6 +198,7 @@ def test_host_jobs_use_existing_profile_and_live_repository(repo, tmp_path, monk
     request = {
         "project": repo.name, "prompt": 'literal "quoted" text & echo should-not-run',
         "idempotency_key": "host",
+        **options,
     }
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         response = api.post("/api/v1/agents/copilot/execute", headers=AUTH, json=request)
@@ -207,6 +214,13 @@ def test_host_jobs_use_existing_profile_and_live_repository(repo, tmp_path, monk
         assert job["status"] == expected, job
         args = json.loads((repo / "host-result.json").read_text())
         assert f"--prompt={request['prompt']}" in args
+        if options:
+            assert {"--model=fusion", "--allow-all", "--fusion-tier=high"} <= set(args)
+            assert not any(arg.startswith("--allow-tool") for arg in args)
+        else:
+            assert "--allow-tool=write" in args
+            assert "--allow-all" not in args
+            assert not any(arg.startswith("--fusion-tier") for arg in args)
         snapshot = api.get(f"/api/v1/changes/{job['change_id']}", headers=AUTH)
         assert snapshot.status_code == 200
         assert any(item["path"] == "host-result.json" for item in snapshot.json()["files"])
@@ -276,13 +290,27 @@ def test_host_windows_shell_wrappers_are_rejected(repo, monkeypatch):
         HostRuntime(repo, CopilotSettings(runtime="host")).inspect()
 
 
-def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch):
+@pytest.mark.parametrize("command", ["run", "copilot"])
+@pytest.mark.parametrize("options,expected", [
+    ([], (None, False, None)),
+    (["--model", "fusion", "--allow-all", "--fusion-tier", "high"], ("fusion", True, FusionTier.HIGH)),
+])
+def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch, command, options, expected):
     service = make_service(repo)
     agent = FakeAgent(repo)
     manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
+    server_app = create_app(service, TOKEN, jobs=manager)
+    bodies = []
+
+    @server_app.middleware("http")
+    async def record_body(request, call_next):
+        if request.method == "POST":
+            bodies.append(await request.json())
+        return await call_next(request)
+
     with HttpClient(
         "http://testserver", TOKEN, metadata=ClientMetadata(project=repo.name),
-        http_client=TestClient(create_app(service, TOKEN, jobs=manager)),
+        http_client=TestClient(server_app),
     ) as connection:
         @contextmanager
         def fake_context(settings):
@@ -290,12 +318,35 @@ def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch):
 
         monkeypatch.setattr("remote_code_assistant.cli.main.open_context", fake_context)
         result = CliRunner().invoke(app, [
-            "run", "--prompt", 'Quoted "task"\nsecond line', "--dry-run",
+            command, "--prompt", 'Quoted "task"\nsecond line', "--dry-run", *options,
         ])
         assert result.exit_code == 0, result.output
         assert "Dry run:" in result.output
         assert next(iter(manager.jobs.values())).request.prompt == 'Quoted "task"\nsecond line'
         assert agent.calls == 0
+        assert agent.prepared_options == expected
+        if options:
+            assert bodies[0]["allow_all"] is True and bodies[0]["fusion_tier"] == "high"
+        else:
+            assert "allow_all" not in bodies[0] and "fusion_tier" not in bodies[0]
+
+
+def test_api_rejects_invalid_fusion_tiers_before_starting_a_job(repo):
+    service = make_service(repo)
+    agent = FakeAgent(repo)
+    manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
+    with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
+        for options in (
+            {"model": "fusion", "fusion_tier": "invalid"},
+            {"fusion_tier": "high"},
+            {"model": "other", "fusion_tier": "high"},
+        ):
+            response = api.post(
+                "/api/v1/agents/copilot/execute", headers=AUTH,
+                json={"project": repo.name, "prompt": "task", "idempotency_key": "invalid", **options},
+            )
+            assert response.status_code == 422, response.text
+    assert not manager.jobs
 
 
 def test_cli_capabilities_and_arguments_are_checked(repo):
@@ -312,6 +363,26 @@ def test_cli_capabilities_and_arguments_are_checked(repo):
     assert "--allow-tool=write" in args
     with pytest.raises(ConfigurationError, match="--model"):
         agent.prepare("test", "model")
+    with pytest.raises(ConfigurationError, match="--allow-all"):
+        agent.prepare("test", None, allow_all=True)
+    with pytest.raises(ConfigurationError, match="--fusion-tier"):
+        agent.prepare("test", "fusion", fusion_tier=FusionTier.HIGH)
+
+
+@pytest.mark.parametrize("tier", list(FusionTier))
+def test_allow_all_replaces_allowlist_and_passes_fusion_tier(repo, tier):
+    class Runtime:
+        def inspect(self):
+            return "version", (
+                "--prompt --allow-all --no-ask-user --disable-builtin-mcps "
+                "--no-auto-update --secret-env-vars --stream --model --fusion-tier"
+            )
+
+    agent = CopilotAgent(Runtime(), CopilotSettings(allowed_tools=""))
+    _, args = agent.prepare("task", "fusion", allow_all=True, fusion_tier=tier)
+    assert "--allow-all" in args
+    assert "--model=fusion" in args and f"--fusion-tier={tier}" in args
+    assert not any(arg.startswith("--allow-tool") for arg in args)
 
 
 def test_workspace_conflicts_do_not_overwrite_project(repo, monkeypatch):

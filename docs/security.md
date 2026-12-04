@@ -46,7 +46,9 @@ Be explicit about these when deciding who may hold a token and where the server 
   clients and a restricted tool allowlist. Removing `RCA_*` from the environment does not protect credentials
   stored in files or the account profile.
 - **Tool allowlists (`copilot.allowed_tools`) are not a security boundary.** They limit what the agent CLI asks
-  permission for; an allowed shell command can start other commands.
+  permission for; an allowed shell command can start other commands. A client authorized to run jobs can use
+  `--allow-all` to replace the allowlist for a job and approve all Copilot tools, paths and URLs. This does not
+  remove Docker/OS restrictions, but is particularly dangerous in unisolated host mode.
 - **Redaction is literal.** Encoded or transformed secrets (base64, split, reversed) in job output are not
   detected. Tests pin the literal behavior; this limitation is documented here. Secrets stored in browser or OS
   credential stores in host mode cannot be redacted reliably.

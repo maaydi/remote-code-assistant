@@ -14,6 +14,7 @@ from remote_code_assistant.client.commands.jobs import follow_job
 from remote_code_assistant.client.commands.parser import flag, option, parse
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.config.prompts import placeholders, render
+from remote_code_assistant.domain.enums import FusionTier
 from remote_code_assistant.domain.exceptions import ConfigurationError, ServerUnavailableError
 from remote_code_assistant.models import AgentRequest
 
@@ -32,7 +33,8 @@ class Run(Command):
     def documentation(self) -> str:
         return (
             '/run "task" | @template [key=value ...] | --prompt "task" [--agent name] [--timeout seconds] '
-            "[--model name] [--dry-run] [--idempotency-key key] [--poll] - Start an agent job on the server and "
+            "[--model name] [--allow-all] [--fusion-tier standard|high|max] [--dry-run] "
+            "[--idempotency-key key] [--poll] - Start an agent job on the server and "
             "stream its output (--poll: plain polling instead of a live stream). @template runs a [prompts] entry "
             "of your configuration (see /prompts). Example: /run @implement task=T001"
         )
@@ -77,6 +79,7 @@ class Run(Command):
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/run", arguments, [
             option("--prompt"), option("--agent"), option("--timeout"), option("--model"),
+            option("--fusion-tier"), flag("--allow-all"),
             option("--idempotency-key"), flag("--dry-run"), flag("--poll"),
         ], positionals=None)
         first = parsed.positionals[0] if parsed.positionals else None
@@ -100,8 +103,10 @@ class Run(Command):
             raise ConfigurationError(f"invalid agent name {agent!r}")
         try:
             timeout = int(parsed.values["--timeout"]) if "--timeout" in parsed.values else None
+            tier = parsed.get("--fusion-tier")
             request = AgentRequest(
                 project=context.require_project(), prompt=prompt, model=parsed.get("--model"),
+                allow_all=parsed.has("--allow-all"), fusion_tier=FusionTier(tier) if tier is not None else None,
                 timeout=timeout, dry_run=parsed.has("--dry-run"),
                 idempotency_key=parsed.get("--idempotency-key") or uuid4().hex,
             )

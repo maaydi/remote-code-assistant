@@ -337,6 +337,8 @@ def test_cli_commit_requires_a_message():
 
 @pytest.mark.parametrize("arguments", [
     ["run", "--prompt", "first", "--prompt", "second"],
+    ["run", "--prompt", "task", "--allow-all", "--allow-all"],
+    ["run", "--prompt", "task", "--fusion-tier", "high", "--fusion-tier", "max"],
     ["pull", "--yes", "-y"],
     ["pull", "-yy"],
     ["pull", "--untracked", "--no-untracked"],

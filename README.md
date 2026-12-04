@@ -328,7 +328,7 @@ and `/help <command>` for details.
 | `/projects` | remote (read) | List the projects the server exposes (one today). |
 | `/use [project]` | session | Confirm the project to work on. With one project it confirms it; another name is an error. |
 | `/status [--no-untracked]` | remote + local (read) | Remote changes grouped by Git state and operation, with local presence (`in sync`, `missing locally` or `differs locally`). |
-| `/run "task"` or `/run @template key=value` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. Templates are read from client `[prompts]` configuration. |
+| `/run "task"` or `/run @template key=value` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--allow-all] [--fusion-tier TIER] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. Templates are read from client `[prompts]` configuration. |
 | `/prompts` | local (read) | List local prompt templates and the values each requires. |
 | `/jobs [id]` | remote (read) | Without an id: list jobs (id, status, age, agent, changed files). With an id: details (exit code, timings, snapshot, error). |
 | `/logs <id> [--follow [--poll]]` | remote (read) | Replay a job's output from the start; `--follow` keeps streaming until it ends (`--poll`: polling instead of the live stream). Safe to repeat after a disconnect. |
@@ -339,6 +339,25 @@ and `/help <command>` for details.
 | `/commit -m "msg" [--author "Name <email>"] [--yes \| -y]` | **local** (write) | Commit exactly the paths of the last pull in your clone. Hooks run; no server contact and nothing is pushed. |
 | `/checkpoint -m "msg" [--author "Name <email>"] [--no-verify] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository (`--no-verify` skips its hooks). Never pushes. |
 | `/exit` (`/quit`) | — | Close the session. |
+
+To use Copilot Fusion with high effort and all tool, path and URL permissions:
+
+```text
+/run "Implement the next task and run the tests" --agent copilot --model fusion --fusion-tier high --allow-all
+```
+
+Or from PowerShell:
+
+```powershell
+rca run "Implement the next task and run the tests" --agent copilot --model fusion --fusion-tier high --allow-all
+```
+
+`--fusion-tier` accepts `standard`, `high` or `max` and requires `--model fusion`. Without it, Copilot chooses
+its default tier. `--allow-all` replaces the server's configured tool allowlist for that job and approves all
+Copilot tools, paths and URLs; use it only for trusted tasks. Docker/OS restrictions still apply, but host mode
+has no isolation. Without `--allow-all`, the configured allowlist is unchanged. Both client and server must
+support these options, and the server's Copilot CLI must support the requested flags; otherwise the job fails
+explicitly. `--dry-run` checks flag support without starting Copilot.
 
 Option rules are the same everywhere: unknown, repeated or valueless options are rejected. A task that begins with
 a dash is written `/run --prompt "-fix the bug"` (in the session, `/run -- "-fix the bug"` also works). `/pull --dry-run` never writes anything; `--yes` skips the confirmation but **not** the

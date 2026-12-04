@@ -104,6 +104,16 @@ All keys are in the server's `[copilot]` section, each also available as `RCA_CO
 Jobs, idempotency keys and logs are in memory and cleared when the server restarts. Supply `--idempotency-key`
 when retrying an uncertain `/run` submission so that it is not started twice.
 
+### Per-job permissions and Fusion effort
+
+Use `/run "task" --model fusion --fusion-tier high --allow-all` (or `rca run` with the same arguments).
+`--fusion-tier` accepts `standard`, `high` and `max`, requires `--model fusion`, and is omitted by default.
+`--allow-all` replaces `allowed_tools` for that job with Copilot's full tool, path and URL permissions.
+It is off by default. Only trusted clients and tasks should use it, especially with the unisolated host runtime.
+It does not bypass Docker or OS restrictions, nor enable built-in MCPs disabled by RCA.
+The installed Copilot CLI is checked for each requested flag before the job starts, including during `--dry-run`.
+Upgrade both RCA endpoints before using the options; ordinary runs remain compatible with older servers.
+
 ## What exists in 3.0
 
 One agent, GitHub Copilot CLI, behind two small interfaces:

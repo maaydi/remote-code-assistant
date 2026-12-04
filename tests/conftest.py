@@ -111,8 +111,10 @@ class FakeAgent(CodingAgent):
         self.code = code
         self.process = None
         self.calls = 0
+        self.prepared_options = None
 
-    def prepare(self, prompt, model):
+    def prepare(self, prompt, model, *, allow_all=False, fusion_tier=None):
+        self.prepared_options = (model, allow_all, fusion_tier)
         return "fake 1", [prompt]
 
     def start(self, job_id, arguments, token, stop):

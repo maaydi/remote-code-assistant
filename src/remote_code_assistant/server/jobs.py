@@ -278,7 +278,9 @@ class JobManager:
                     return
                 job.response.status = "running"
                 self._persist(job)
-            version, arguments = self.agent.prepare(request.prompt, request.model)
+            version, arguments = self.agent.prepare(
+                request.prompt, request.model, allow_all=request.allow_all, fusion_tier=request.fusion_tier,
+            )
             with self.lock:
                 job.response.version = version
             self._append(job, f"Copilot version: {version}\n")

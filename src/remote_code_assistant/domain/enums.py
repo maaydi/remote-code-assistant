@@ -1,6 +1,12 @@
 from enum import StrEnum
 
 
+class FusionTier(StrEnum):
+    STANDARD = "standard"
+    HIGH = "high"
+    MAX = "max"
+
+
 class FileOperation(StrEnum):
     MODIFIED = "modified"
     ADDED = "added"

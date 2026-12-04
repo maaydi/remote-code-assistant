@@ -246,6 +246,8 @@ def run_job(
     agent: Annotated[str | None, typer.Option("--agent", help="Agent to use; default: the server's default.")] = None,
     timeout: Annotated[int | None, typer.Option("--timeout")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
+    allow_all: Annotated[bool, typer.Option("--allow-all", help="Allow all Copilot tools, paths and URLs.")] = False,
+    fusion_tier: Annotated[str | None, typer.Option("--fusion-tier", help="Fusion effort: standard, high or max.")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     idempotency_key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
     poll: Annotated[bool, typer.Option("--poll", help="Poll for output instead of a live stream.")] = False,
@@ -256,11 +258,12 @@ def run_job(
         args.extend(task)
     for option, value in (
         ("--prompt", prompt), ("--agent", agent), ("--timeout", timeout), ("--model", model),
+        ("--fusion-tier", fusion_tier),
         ("--idempotency-key", idempotency_key),
     ):
         if value is not None:
             args.extend((option, str(value)))
-    _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run, poll=poll)]))
+    _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run, poll=poll, allow_all=allow_all)]))
 
 
 @app.command("prompts", cls=UniqueOptionsCommand)
@@ -407,15 +410,20 @@ def copilot(
     remote_project: Annotated[str | None, typer.Option("--project")] = None,
     timeout: Annotated[int | None, typer.Option("--timeout")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
+    allow_all: Annotated[bool, typer.Option("--allow-all")] = False,
+    fusion_tier: Annotated[str | None, typer.Option("--fusion-tier")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     idempotency_key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
 ) -> None:
     """Deprecated: use `rca run --agent copilot`."""
     args = ["/copilot", "--prompt", prompt]
-    for option, value in (("--timeout", timeout), ("--model", model), ("--idempotency-key", idempotency_key)):
+    for option, value in (
+        ("--timeout", timeout), ("--model", model), ("--fusion-tier", fusion_tier),
+        ("--idempotency-key", idempotency_key),
+    ):
         if value is not None:
             args.extend((option, str(value)))
-    _selected_command(ctx, remote_project, join([*args, *_flags(dry_run=dry_run)]))
+    _selected_command(ctx, remote_project, join([*args, *_flags(dry_run=dry_run, allow_all=allow_all)]))
 
 
 @app.command("job", hidden=True, cls=UniqueOptionsCommand)

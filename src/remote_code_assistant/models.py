@@ -4,8 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from remote_code_assistant.domain.enums import FusionTier
 from remote_code_assistant.domain.models import ChangeSummary, FileChangeSummary
 
 
@@ -26,9 +27,17 @@ class AgentRequest(BaseModel):
     project: str
     prompt: str = Field(min_length=1, max_length=12000)
     model: str | None = Field(default=None, min_length=1, max_length=128)
+    allow_all: bool = False
+    fusion_tier: FusionTier | None = None
     timeout: int | None = Field(default=None, gt=0)
     dry_run: bool = False
     idempotency_key: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_fusion_tier(self) -> "AgentRequest":
+        if self.fusion_tier is not None and self.model != "fusion":
+            raise ValueError("--fusion-tier requires --model fusion")
+        return self
 
 
 class JobResponse(BaseModel):

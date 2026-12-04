@@ -268,6 +268,27 @@ def test_run_expands_a_configured_prompt_template(session, repo, monkeypatch):
     assert started[0][1].prompt == "Implement T001 in server tests, then run the tests."
 
 
+@pytest.mark.parametrize("tier", ["standard", "high", "max"])
+def test_run_passes_allow_all_and_fusion_tier(session, repo, monkeypatch, tier):
+    started = _stub_job(session, repo, monkeypatch, finished_job(repo))
+    run_line(session, f'/run "task" --allow-all --model fusion --fusion-tier {tier}')
+    request = started[0][1]
+    assert request.allow_all is True
+    assert request.model == "fusion" and request.fusion_tier == tier
+
+
+@pytest.mark.parametrize("options", [
+    "--model fusion --fusion-tier invalid",
+    "--fusion-tier high",
+    "--model other --fusion-tier high",
+    "--model fusion --fusion-tier",
+    "--allow-all --allow-all",
+])
+def test_run_rejects_invalid_fusion_options(session, options):
+    with pytest.raises(ConfigurationError):
+        run_line(session, f'/run "task" {options}')
+
+
 @pytest.mark.parametrize("line, message", [
     ("/run @missing task=T001", "unknown prompt template"),
     ("/run @implement", "needs task"),

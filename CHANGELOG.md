@@ -6,7 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-## [3.3.0]
+## [3.3.1]
+
+### Added
+- Copilot Fusion support with per-job effort tiers: `standard`, `high`, and `max`.
+- Per-job `--allow-all` support to grant Copilot access to all tools, paths, and URLs instead of the configured allowlist.
+
+## [3.3.0] - 2026-12-03
 
 "Operate it like a service". See `docs/operations.md`.
 

@@ -145,8 +145,15 @@ class HttpClient:
         return self._request("GET", f"/api/v1/changes/{change_id}/diff", ChangeDiff, params=params)
 
     def start_job(self, agent: str, request: AgentRequest) -> JobResponse:
+        # Older servers forbid unknown fields, so omit unused options.
+        excluded = set()
+        if not request.allow_all:
+            excluded.add("allow_all")
+        if request.fusion_tier is None:
+            excluded.add("fusion_tier")
         return self._request(
-            "POST", f"/api/v1/agents/{agent}/execute", JobResponse, json=request.model_dump(),
+            "POST", f"/api/v1/agents/{agent}/execute", JobResponse,
+            json=request.model_dump(mode="json", exclude=excluded),
         )
 
     def jobs(self) -> JobsResponse:
