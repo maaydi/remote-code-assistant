@@ -6,7 +6,8 @@ This page has two parts: how to set an agent up on the server ([Setup](#setup)) 
 ## Setup
 
 Execution is **disabled by default**. The server administrator enables it and chooses the runtime in the server
-configuration or environment; a client cannot select the runtime in a request. The server runs one job at a time.
+configuration or environment; a client cannot select the runtime in a request. Each project runs one job at a time; with several projects
+`[execution] max_concurrent_jobs` (default 1, above 1 only with the Docker runtime) caps how many run at once.
 `rca doctor` (or `/doctor`) shows whether the agent is ready and what to fix if it is not.
 
 ### Docker runtime (default)
@@ -122,7 +123,7 @@ One agent, GitHub Copilot CLI, behind two small interfaces:
 |---|---|---|
 | `CodingAgent` | `server/agents.py` | Provider specifics: which options the CLI needs, how to build its arguments, how to ask whether it is usable (`check()`). `CopilotAgent` is the only implementation. |
 | `ExecutionRuntime` | `server/runtime.py` | Where the process runs: `DockerRuntime` (default, isolated workspace copy) or `HostRuntime` (explicit opt-in, no isolation). |
-| `JobManager` | `server/jobs.py` | One job at a time per server (a second `/run` is refused while one is active): idempotency keys, log buffer, timeout, cancel, snapshot after the job. Knows nothing about Copilot flags. |
+| `JobManager` | `server/jobs.py` | One per project, one job at a time in each (a second `/run` for that project is refused while one is active; a shared `JobSlots` counter applies `max_concurrent_jobs` across projects): idempotency keys, log buffer, timeout, cancel, snapshot after the job. Knows nothing about Copilot flags. |
 | `CapabilityService` | `server/capabilities.py` | Answers `GET /api/v1/capabilities` from `CodingAgent.check()`. |
 
 ## The route is already generic

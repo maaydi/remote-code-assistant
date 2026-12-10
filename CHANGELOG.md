@@ -6,6 +6,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-07
+
+"One server, several projects". See the README (*Several projects on one server*) and `docs/operations.md`.
+
+### Added
+- Multi-project server: `[projects.<name>]` entries with a `path` expose several repositories, each with its own
+  snapshots, jobs, checkpoints and state. Entries can be switched off with `enabled = false`. Paths must be
+  distinct repositories (no duplicates, no nesting, no names that differ only in case).
+- `[execution] max_concurrent_jobs` (default 1): jobs running at once across projects. Each project still runs one
+  job at a time. Values above 1 require `copilot.runtime = "docker"`; a job over the limit answers 409.
+- Every API call names its project (`project` query parameter, or the body field for execute, checkpoint and
+  commit). It is required when the server exposes more than one; unknown project is 404. `GET /api/v1/projects`
+  returns names only, never paths.
+- Project-limited tokens: `rca token create NAME --projects a,b` (kept by `rotate`, shown by `list`). A token only
+  sees and reaches its projects (403 otherwise). `RCA_TOKEN` and tokens without `--projects` reach all of them.
+- Client mapping `[projects.<name>] local_path`, `rca --use NAME` / `client.use` / `RCA_CLIENT_USE`, `/use NAME`
+  to switch inside a session (it requires a mapped Git clone: `no local mapping for project 'X'` otherwise) and
+  a `/projects` that shows each project's local clone. `rca init` on a several-project server writes the mapping
+  for the current clone.
+- `/doctor` check *Project selected* (`project`), between `token` and `tls`. `agent` and `remote_tree` are skipped
+  when no project could be chosen.
+- Audit entries carry a `project` field (`-` when none). `/info` shows the project limits of the token, the other
+  projects and `N jobs at once`.
+- API (additive): `limits.max_concurrent_jobs` and `token_projects` in `/capabilities`.
+
+### Changed
+- State with several projects: each project keeps its own folder (with `state_dir`: `<state_dir>/projects/<name>`);
+  the audit log is per server. A single project keeps the 3.3 layout and file locations.
+- `render_toml` (`rca init`, `rca config`) writes nested tables such as `[projects.my-api]`.
+- A client that finds several projects and cannot tell which one this clone is now stops with an error naming
+  the fix, instead of failing later. A server with one project behaves as before, and `[server].project` remains
+  the shorthand for a single project.
+- Naming a remote project on a command (`rca status NAME`) is deprecated in favour of `rca --use NAME status`.
+
+### Migration
+- Nothing to do for a single project: configuration, state folders and tokens keep working.
+- To expose more, replace `[server].project` with `[projects.<name>] path` entries (the two cannot be mixed) and
+  add `[projects.<name>] local_path` on each client. Upgrade server and clients together: an older client does
+  not send `project` and is refused by a server that exposes several.
+
 ## [3.3.1]
 
 ### Added

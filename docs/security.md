@@ -60,7 +60,12 @@ Be explicit about these when deciding who may hold a token and where the server 
 - **The prompt history file** (optional `[tui]` extra) stores what you type, prompts included, in the `history`
   file next to your client configuration (readable by you only where the OS supports it). Do not type secrets into
   prompts, or set `RCA_NO_HISTORY=1` to keep no history.
-- Rate limiting, audit logging and scoped tokens do not exist yet (roadmap 3.3).
+- **Several projects share one server account.** Project-limited tokens (`rca token create NAME --projects a,b`)
+  keep a client away from the other projects' names, snapshots, jobs and commits (403 or 404), but the projects
+  run under the same OS account and the same Docker daemon: this is access control, not isolation between
+  tenants. Do not expose repositories to one server that their readers should not share an account with. The
+  API returns project names only, never server paths, and the client never sends paths.
+- Parallel jobs (`execution.max_concurrent_jobs` above 1) need the Docker runtime; host mode refuses it.
 
 ## Hardening checklist
 

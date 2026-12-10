@@ -325,8 +325,8 @@ and `/help <command>` for details.
 | `/help [command] [--all]` | — | Commands grouped as Session / Inspect / Run / Sync / Remote Git. `--all` adds deprecated and reserved names. |
 | `/info` | — | Connection (URL, TLS state), client/server/API versions, server start time, project, local path, agent readiness, limits. |
 | `/doctor [--json]` | both | Ordered health checks with a fix for each problem. See [Troubleshooting](#troubleshooting). |
-| `/projects` | remote (read) | List the projects the server exposes (one today). |
-| `/use [project]` | session | Confirm the project to work on. With one project it confirms it; another name is an error. |
+| `/projects` | remote (read) | List the projects the server exposes (names only, never server paths), each with the local clone it maps to or `(no local mapping)`, and the one in use. |
+| `/use [project]` | session | Switch the session to another project. It needs a `[projects.<name>] local_path` mapping to a Git clone, so a pull can never land in the wrong clone; without a name it shows the project in use. |
 | `/status [--no-untracked]` | remote + local (read) | Remote changes grouped by Git state and operation, with local presence (`in sync`, `missing locally` or `differs locally`). |
 | `/run "task"` or `/run @template key=value` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--allow-all] [--fusion-tier TIER] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. Templates are read from client `[prompts]` configuration. |
 | `/prompts` | local (read) | List local prompt templates and the values each requires. |
@@ -426,10 +426,63 @@ project = "C:\\dev\\my-app"          # your local clone (defaults to the current
 timeout = 120.0
 verify_tls = true
 # ca_cert
+# use = "my-api"                     # only when the server exposes several projects (or `rca --use NAME`)
 
 [prompts]
 implement = "Implement task {task}, run its tests, and fix failures."
 ```
+
+### Several projects on one server (3.4)
+
+A server exposes several repositories by listing them as `[projects.<name>]` entries with a `path`. The name is
+what clients see; the path never leaves the server. `[server].project` stays as the shorthand for a single
+project and cannot be combined with `[projects.*] path` entries. A one-project configuration keeps working
+unchanged.
+
+```toml
+# Server file
+[projects.my-api]
+path = "/opt/projects/my-api"
+
+[projects.my-web]
+path = "/opt/projects/my-web"
+# enabled = false                    # keep the entry but do not expose it
+
+[execution]
+max_concurrent_jobs = 1             # jobs running at once, across all projects
+```
+
+- Each project runs **one job at a time** (its own lock). `max_concurrent_jobs` caps the total. A value above 1
+  needs `copilot.runtime = "docker"`; the host runtime is not isolated, so it is refused at startup. A job that
+  would exceed the limit is refused with 409.
+- Project paths must be distinct repositories: the same repository twice, one inside another, or names that
+  differ only in case are refused at startup.
+- Every API call names its project (`project` query parameter or request body field). It is required when the
+  server exposes more than one, and `GET /api/v1/projects` returns names only. Unknown project: 404.
+- Tokens can be limited to some projects (`rca token create ci --scopes read --projects my-api`). Such a token
+  sees only those names and gets 403 for the others. A token without `--projects`, and `RCA_TOKEN`, reach every
+  project.
+
+The client maps each project to a clone on **its** machine:
+
+```toml
+# Client file
+[client]
+server_url = "http://192.168.1.100:8765"
+
+[projects.my-api]
+local_path = "C:\\dev\\my-api"
+
+[projects.my-web]
+local_path = "C:\\dev\\my-web"
+```
+
+The client picks the project in this order: `--use NAME` (`client.use`, `RCA_CLIENT_USE`); the server's only
+project; the project whose `local_path` is the clone you are in. Anything else is an error that shows how to
+map the clone, because a pull must never be applied to the wrong repository. `rca init` on a several-project
+server writes the `[projects.<name>] local_path` entry for the current clone. In the session, `/projects` lists
+the names and `/use my-web` switches to another one, provided it has a mapping (otherwise: `no local mapping for
+project 'my-web'`). `/doctor` has a *Project selected* check.
 
 Rules:
 
@@ -443,7 +496,9 @@ Rules:
   machines.
 - Keep configuration and TLS files **outside** the exposed repository.
 - `server.project` is the remote repository and `client.project` is the local clone; the two files normally
-  live on different machines.
+  live on different machines. With several projects the server lists `[projects.<name>] path` and the client
+  maps `[projects.<name>] local_path` (see above); an entry with only `local_path` is ignored by the server, so
+  one file can hold both sides.
 - Legacy 2.x configuration (`[producer]` / `[consumer]` sections, `producer_url`, `GIT_SYNC_*` variables,
   `git-sync.toml`) still loads, prints one deprecation warning per item naming its replacement, and stops
   working in 4.0. Do not mix old and new names for one section.
@@ -497,6 +552,8 @@ Then, from the client, run `/doctor` (the *Agent* line must be `ok`) and try
   key.pem` and `rca --ca-cert ca.pem …` on the client (the certificate must match the host name). SSH tunnel:
   `ssh -L 8765:127.0.0.1:8765 user@remote-host`, then point the client at `http://127.0.0.1:8765`.
   `/doctor` warns about plain HTTP to a non-loopback host and about `--insecure`.
+- **Tokens can be limited to projects** (`rca token create NAME --projects a,b`), on top of their scopes. A
+  server with several projects never reveals a path, only names, and never lists projects a token may not use.
 - **Docker is not a hardened multi-tenant sandbox; host mode is not isolated at all**; agent tool allowlists
   are not a security boundary; secret redaction only catches literal token text.
 - **Applying files on your machine** validates paths (no traversal, no writes into `.git`, no symlinked
@@ -517,6 +574,10 @@ Run `rca doctor` first: each failing check prints the fix below.
 | *Token accepted* fails | Use the same `RCA_TOKEN` on both machines. A server started without a token prints a one-time token at startup. |
 | *Transport security* warns | Serve over HTTPS (`--tls-cert`/`--tls-key`, client `--ca-cert` for a private CA) or use an SSH tunnel. |
 | *Versions compatible* warns or fails | Upgrade the older side (update the checkout and run `pip install -U .`, or install the newer wheel). A different API or major version fails; a different minor version only warns. |
+| *Project selected* fails: the server exposes several projects | Choose one: `rca --use NAME …`, `client.use` / `RCA_CLIENT_USE`, or map this clone with `[projects.NAME] local_path = "…"` (`rca init` writes it). `rca projects` lists the names. |
+| `no local mapping for project 'X'` | Add `[projects.X] local_path = "path to your clone of X"` to the client file. `/use` refuses unmapped projects so a pull cannot land in another project's clone. |
+| `unknown project 'X'` (404) | The name is not exposed to this token. Check `rca projects`; the token may be limited with `--projects`. |
+| A job is refused with 409 although nothing runs in this project | `execution.max_concurrent_jobs` is used up by another project. Wait, cancel that job, or raise the limit (Docker runtime only). |
 | *Local Git working tree* fails | `cd` into your local clone, or pass `--project PATH` (`client.project` in the file). |
 | *Local Git* fails | Install Git and put `git` on `PATH`. |
 | *Agent* warns: disabled on the server | Enable `[copilot]` on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
@@ -538,7 +599,7 @@ Run `rca doctor` first: each failing check prints the fix below.
 | `/pull --job` lists a file as skipped | That file already had changes when the job started; review it with `/pull` rather than mixing earlier and job edits. |
 | `/pull --as-patch` warns about binary or non-UTF-8 files | Those files cannot be represented in the text patch and are omitted. The patch may be partial; pull them normally or handle them separately. |
 | `/commit` says there is no pull on record | Run `/pull` first. The command commits only the latest pull recorded in this local clone. |
-| Job history is gone | History, keys and logs live in memory and are cleared when the server restarts; `/info` shows the start time. |
+| Job history is gone | Job history and logs persist across restarts unless `persist = false` or the retention passed (see [docs/operations.md](docs/operations.md)). `/info` shows the start time. |
 | A job is stuck after a forced server kill | A Docker job can leave a container running: `docker rm -f rca-<job-id>`. |
 | Wrong `rca` runs, or an old entry point fails | Reinstall (`pip install -e .`) so the generated `rca` script matches the package. |
 
@@ -569,12 +630,12 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 
 **Known limitations in 3.2** (each has a planned release, nothing here is a regression):
 
-- **One project and one agent per server.** `/projects` and `/use` work for the single project; the API already
-  accepts a project name and reports agents as a list so that adding more later is not breaking.
+- **One agent per server** (3.5 adds more). A server can expose several projects since 3.4; each runs one job at
+  a time and parallel jobs across projects need the Docker runtime.
 - **`/undo` reverses only pulls made by 3.1 or later**, and only the newest ten transactions are kept. It cannot
   restore a file whose backup you deleted.
-- **Jobs, idempotency keys and logs are kept in memory**, one active job per server; they are cleared when the
-  server restarts.
+- **One active job per project** (and at most `execution.max_concurrent_jobs` across projects). Jobs, logs and
+  idempotency keys persist across restarts (see [docs/operations.md](docs/operations.md)).
 - `/pull --job` cannot isolate edits within a file that already had pending changes when the job started; those
   paths are skipped and identified. The endpoint requires a server that can capture job-scoped snapshots (3.2+).
 - `--as-patch` writes text patches only. Binary and non-UTF-8 files are explicitly omitted, so a patch can be partial.
@@ -589,7 +650,7 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 | 3.1 (shipped) | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
 | 3.2 (shipped) | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a local, offline `/commit`; prompt templates (`/run @implement task=T001`). |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
-| 3.4 | Multi-project | `[projects.<name>]` registry, per-project locks, local path mapping. |
+| 3.4 (shipped) | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
 | 3.5 | Multi-agent | `[agents.*]` configuration, a redesigned agent interface, a Claude Code adapter. |
 | 4.0 | Cleanup | Removal of the deprecated names, legacy configuration and `/api/v1/commit`. |
 

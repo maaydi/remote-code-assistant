@@ -1,4 +1,4 @@
-# Operating RCA as a service (3.3)
+# Operating RCA as a service (3.3, multi-project 3.4)
 
 ## Persistence
 
@@ -8,6 +8,14 @@ Jobs and their logs survive a restart. State lives outside the served project:
   `$XDG_STATE_HOME/remote-code-assistant/<project>` (default `~/.local/state`);
 - override with `rca server --state-dir DIR` or `[server] state_dir`;
 - layout: `jobs.jsonl` (append-only, last record per job wins) and `logs/<job-id>.log`.
+
+With several projects (3.4) each project keeps its own jobs and logs:
+
+- no `state_dir`: every project uses its default folder above (named after its repository folder), and the
+  audit log goes to a `server-<hash>` folder next to them;
+- with `state_dir`: `<state_dir>/projects/<name>/` per project, and `<state_dir>/audit.jsonl` for the server.
+
+A single project keeps the layout above unchanged.
 
 The prompt is never stored, only a SHA-256 digest used for idempotency. Logs are redacted
 before they are written. Jobs that were still running when the server stopped come back
@@ -25,6 +33,7 @@ when the history is full. The state directory and token file must not be inside 
 
 ```
 rca token create ci --scopes read,run
+rca token create web-ci --scopes read,run --projects my-web
 rca token rotate ci
 rca token revoke ci
 rca token list
@@ -35,11 +44,22 @@ Scopes: `read` (projects, capabilities, jobs, sync, changes), `run` (execute, ca
 on create or rotate; the file holds SHA-256 digests (mode 0600). The server re-reads the
 file when it changes, so create, rotate and revoke need no restart. Missing scope gives 403.
 
+`--projects` (3.4) limits a token to the named projects on a multi-project server; without it the token reaches
+all of them, as does `RCA_TOKEN`. A limited token sees only its projects in `/projects` and gets 403 for the
+others. Rotating keeps the projects. `rca token list` shows them.
+
+## Several projects
+
+List repositories as `[projects.<name>] path = "..."` entries (see the README, *Several projects on one server*).
+Each project has its own job lock; `[execution] max_concurrent_jobs` (default 1) bounds jobs running at once across
+projects and may exceed 1 only with `copilot.runtime = "docker"`. A job refused because the limit is used up
+answers 409. `/info` shows the limit as `N jobs at once`.
+
 ## Audit log
 
 `audit.jsonl` in the state dir records every `/api/*` call: `ts`, `actor` (token name),
-`client`, `method`, `path` (no query string), `status`, `ms`. No request or response
-content is logged. It rotates at 10 MiB to `audit.jsonl.1`.
+`client`, `method`, `path` (no query string), `project` (`-` when the call names none), `status`, `ms`. No request
+or response content is logged. It rotates at 10 MiB to `audit.jsonl.1`.
 
 ## Rate limiting
 
