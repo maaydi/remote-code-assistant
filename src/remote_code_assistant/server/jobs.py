@@ -58,12 +58,46 @@ def request_digest(request: AgentRequest) -> str:
     return hashlib.sha256(request.model_dump_json().encode("utf-8")).hexdigest()
 
 
+class JobSlots:
+    """How many jobs may run at once across every project of a server (``execution.max_concurrent_jobs``).
+
+    One instance is shared by the job managers of all projects. Taking a slot never blocks: a full server
+    refuses the new job instead of queueing it behind an unknown amount of work.
+    """
+
+    def __init__(self, limit: int = 1) -> None:
+        if limit < 1:
+            raise ValueError("at least one job must be allowed to run")
+        self.limit = limit
+        self._active = 0
+        self._lock = threading.Lock()
+
+    @property
+    def active(self) -> int:
+        with self._lock:
+            return self._active
+
+    def try_acquire(self) -> bool:
+        with self._lock:
+            if self._active >= self.limit:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
+
 class JobManager:
     def __init__(
         self, service: SnapshotService, agent: CodingAgent, settings: CopilotSettings, token: str | None,
         *, store: JobStore | None = None, notifier: Notifier | None = None,
+        name: str | None = None, slots: JobSlots | None = None,
     ) -> None:
         self.service = service
+        self.name = name or service.root.name  # the project's public name (not necessarily its folder name)
+        self.slots = slots
         self.agent = agent
         self.settings = settings
         self.token = token
@@ -116,7 +150,7 @@ class JobManager:
     def create(self, request: AgentRequest) -> JobResponse:
         if not self.settings.enabled:
             raise ConfigurationError("Copilot execution is disabled on the server")
-        if request.project != self.service.root.name:
+        if request.project != self.name:
             raise LookupError("unknown project")
         if not request.prompt.strip():
             raise ConfigurationError("prompt cannot be empty")
@@ -142,16 +176,30 @@ class JobManager:
                 if self.store is None:
                     raise RuntimeError("job history is full; restart the server to clear it")
                 self._forget_oldest()
+            if self.slots is not None and not self.slots.try_acquire():
+                raise RuntimeError(
+                    f"the server is already running {self.slots.limit} job(s) "
+                    "(execution.max_concurrent_jobs); wait for one to finish or cancel it"
+                )
             job_id = uuid4().hex
             job = _Job(request, JobResponse(
                 id=job_id, project=request.project, status="pending", created_at=datetime.now(UTC),
             ), request.idempotency_key, digest)
             self.jobs[job_id] = job
             self.keys[request.idempotency_key] = job_id
-            self._persist(job)
-            thread = threading.Thread(target=self._run, args=(job,), daemon=True, name=f"rca-{job_id}")
-            self.threads[job_id] = thread
-            thread.start()
+            try:
+                self._persist(job)
+                thread = threading.Thread(target=self._run, args=(job,), daemon=True, name=f"rca-{job_id}")
+                self.threads[job_id] = thread
+                thread.start()
+            except BaseException:
+                # The job never started, so it must not keep a slot (or a history entry) either.
+                if self.slots is not None:
+                    self.slots.release()
+                self.jobs.pop(job_id, None)
+                self.keys.pop(request.idempotency_key, None)
+                self.threads.pop(job_id, None)
+                raise
             return job.response.model_copy(deep=True)
 
     def _forget_oldest(self) -> None:
@@ -340,12 +388,16 @@ class JobManager:
                 job.response.status = "failed"
                 job.response.error = message
         finally:
-            with self.lock:
-                job.response.finished_at = datetime.now(UTC)
-                self._persist(job)
-                finished = job.response.model_copy(deep=True)
-            if self.store is not None:
-                self.store.close_log(job.response.id)
+            try:
+                with self.lock:
+                    job.response.finished_at = datetime.now(UTC)
+                    self._persist(job)
+                    finished = job.response.model_copy(deep=True)
+                if self.store is not None:
+                    self.store.close_log(job.response.id)
+            finally:
+                if self.slots is not None:
+                    self.slots.release()  # only now, with the outcome recorded, may another project start
             if self.notifier is not None:
                 self.notifier.job_finished(finished)
 

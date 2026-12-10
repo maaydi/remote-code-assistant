@@ -4,10 +4,13 @@ from remote_code_assistant.config.loader import load_settings, render_toml, writ
 from remote_code_assistant.config.models import (
     ClientSettings,
     CopilotSettings,
+    ExecutionSettings,
     NotificationSettings,
+    ProjectSettings,
     SecuritySettings,
     ServerSettings,
     Settings,
+    check_project_name,
 )
 from remote_code_assistant.config.paths import LOCAL_CONFIG_NAME, user_config_path
 
@@ -15,10 +18,13 @@ __all__ = [
     "LOCAL_CONFIG_NAME",
     "ClientSettings",
     "CopilotSettings",
+    "ExecutionSettings",
     "NotificationSettings",
+    "ProjectSettings",
     "SecuritySettings",
     "ServerSettings",
     "Settings",
+    "check_project_name",
     "load_settings",
     "render_toml",
     "user_config_path",

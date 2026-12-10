@@ -34,8 +34,9 @@ def _path(ctx: typer.Context, file: Path | None) -> tuple[Path, bool]:
     return config_home() / "remote-code-assistant" / "tokens.json", False
 
 
-def _reveal(name: str, secret: str, path: Path, configured: bool, scopes: str) -> None:
-    typer.echo(f"Token {name!r} ({scopes}). It is shown only now; store it safely:\n")
+def _reveal(name: str, secret: str, path: Path, configured: bool, scopes: str, projects: tuple[str, ...] = ()) -> None:
+    only = f"; only project(s) {', '.join(projects)}" if projects else ""
+    typer.echo(f"Token {name!r} ({scopes}{only}). It is shown only now; store it safely:\n")
     typer.secho(f"    {secret}\n", bold=True)
     typer.echo(f"Client (POSIX):      export RCA_TOKEN={secret}")
     typer.echo(f"Client (PowerShell): $env:RCA_TOKEN = '{secret}'")
@@ -50,22 +51,26 @@ def create(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="Who or what uses the token, e.g. laptop or ci.")],
     scopes: Annotated[str, typer.Option("--scopes", help="Comma-separated: read, run, checkpoint.")] = tokens.READ,
+    projects: Annotated[
+        str | None,
+        typer.Option("--projects", help="Comma-separated project names this token is limited to (default: all)."),
+    ] = None,
     file: FileOption = None,
 ) -> None:
     """Create a token. Only its SHA-256 digest is stored."""
     path, configured = _path(ctx, file)
-    secret = tokens.create_token(path, name, scopes)
-    _reveal(name, secret, path, configured, ", ".join(tokens.parse_scopes(scopes)))
+    secret = tokens.create_token(path, name, scopes, projects)
+    _reveal(name, secret, path, configured, ", ".join(tokens.parse_scopes(scopes)), tokens.parse_projects(projects))
 
 
 @tokens_app.command("rotate")
 @handle_errors
 def rotate(ctx: typer.Context, name: str, file: FileOption = None) -> None:
-    """Replace a token's secret, keeping its name and scopes. The old secret stops working at once."""
+    """Replace a token's secret, keeping its name, scopes and projects. The old secret stops working at once."""
     path, configured = _path(ctx, file)
     secret = tokens.rotate_token(path, name)
-    scopes = next(record.scopes for record in tokens.read_records(path) if record.name == name)
-    _reveal(name, secret, path, configured, ", ".join(scopes))
+    record = next(record for record in tokens.read_records(path) if record.name == name)
+    _reveal(name, secret, path, configured, ", ".join(record.scopes), record.projects)
 
 
 @tokens_app.command("revoke")
@@ -80,7 +85,7 @@ def revoke(ctx: typer.Context, name: str, file: FileOption = None) -> None:
 @tokens_app.command("list")
 @handle_errors
 def list_tokens(ctx: typer.Context, file: FileOption = None) -> None:
-    """List token names, scopes and creation time (never the secrets)."""
+    """List token names, scopes, project limits and creation time (never the secrets)."""
     path, _ = _path(ctx, file)
     records = tokens.read_records(path)
     if not records:
@@ -88,4 +93,5 @@ def list_tokens(ctx: typer.Context, file: FileOption = None) -> None:
         return
     width = max(len(record.name) for record in records)
     for record in records:
-        typer.echo(f"  {record.name.ljust(width)}  {','.join(record.scopes):<22}  {record.created_at}")
+        limit = f"  projects: {','.join(record.projects)}" if record.projects else ""
+        typer.echo(f"  {record.name.ljust(width)}  {','.join(record.scopes):<22}  {record.created_at}{limit}")

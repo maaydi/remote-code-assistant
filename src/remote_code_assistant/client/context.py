@@ -25,6 +25,10 @@ class CommandContext:
     capabilities: CapabilitiesResponse | None = None
     # ``[prompts]`` of the client configuration: name -> template text, for ``/run @name``.
     prompts: dict[str, str] = field(default_factory=dict)
+    # ``[projects.<name>] local_path`` of the client configuration: the local clone of each remote project.
+    project_paths: dict[str, Path] = field(default_factory=dict)
+    # The project names the server offers this token (refreshed by /projects and /use).
+    projects: list[str] = field(default_factory=list)
 
     @property
     def project(self) -> str | None:

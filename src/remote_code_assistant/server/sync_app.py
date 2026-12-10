@@ -97,7 +97,7 @@ _ERRORS = {
 
 
 def create_sync_app(
-    service: SnapshotService,
+    service: SnapshotService | None,
     token: str | None,
     *,
     max_request_bytes: int = 1024 * 1024,
@@ -109,6 +109,19 @@ def create_sync_app(
     audit: AuditLog | None = None,
     rate_limit_per_minute: int = 0,
 ) -> FastAPI:
+    """The snapshot API.
+
+    The routes work on the service that ``project_dependency`` stores in ``request.state.service`` (it also
+    decides which project a request means). Without one, ``service`` is the only project.
+    """
+    if project_dependency is None:
+        if service is None:
+            raise ValueError("either a service or a project dependency is required")
+        only = service
+
+        def project_dependency(request: Request) -> None:
+            request.state.service = only
+
     app = FastAPI(
         title="Remote Code Assistant Server",
         version=version,
@@ -128,7 +141,7 @@ def create_sync_app(
     def require(scope: str | None, *, project: bool = True) -> list[Any]:
         """The dependencies guarding a route that needs ``scope`` (``None``: any valid token)."""
         dependencies: list[Any] = [Depends(ScopedAuthenticator(store, scope, limiter, failures))]
-        if project and project_dependency is not None:
+        if project:
             dependencies.append(Depends(project_dependency))
         return dependencies
 
@@ -155,25 +168,29 @@ def create_sync_app(
 
     # Endpoints are sync functions: FastAPI runs them in a worker thread, so
     # blocking Git subprocess calls never stall the event loop.
+    def project_service(request: Request) -> SnapshotService:
+        found: SnapshotService = request.state.service
+        return found
+
     @app.get("/api/v1/status", response_model=ChangeSummary, dependencies=protected, responses=_ERRORS)
-    def get_status(include_untracked: bool = True) -> ChangeSummary:
-        return service.status(include_untracked)
+    def get_status(http: Request, include_untracked: bool = True) -> ChangeSummary:
+        return project_service(http).status(include_untracked)
 
     @app.get("/api/v1/status/details", response_model=DetailedStatus, dependencies=protected, responses=_ERRORS)
-    def get_detailed_status(include_untracked: bool = True) -> DetailedStatus:
-        return service.detailed_status(include_untracked)
+    def get_detailed_status(http: Request, include_untracked: bool = True) -> DetailedStatus:
+        return project_service(http).detailed_status(include_untracked)
 
     @app.post("/api/v1/changes", response_model=ChangeSet, dependencies=protected, responses=_ERRORS)
-    def create_changes(request: ChangeSetRequest | None = Body(default=None)) -> ChangeSet:
-        change_set = service.create_change_set(request or ChangeSetRequest())
+    def create_changes(http: Request, request: ChangeSetRequest | None = Body(default=None)) -> ChangeSet:
+        change_set = project_service(http).create_change_set(request or ChangeSetRequest())
         log.info("served snapshot %s (%d files)", change_set.change_id, len(change_set.files))
         return change_set
 
     @app.get(
         "/api/v1/changes/{change_id}", response_model=ChangeSet, dependencies=protected, responses=_ERRORS
     )
-    def get_changes(change_id: str) -> ChangeSet:
-        change_set = service.get_change_set(change_id)
+    def get_changes(http: Request, change_id: str) -> ChangeSet:
+        change_set = project_service(http).get_change_set(change_id)
         if change_set is None:
             raise HTTPException(status_code=404, detail="snapshot not found or expired")
         return change_set
@@ -181,8 +198,8 @@ def create_sync_app(
     @app.get(
         "/api/v1/changes/{change_id}/diff", response_model=ChangeDiff, dependencies=protected, responses=_ERRORS
     )
-    def get_change_diff(change_id: str, path: str | None = None) -> ChangeDiff:
-        diff = service.change_diff(change_id, path)
+    def get_change_diff(http: Request, change_id: str, path: str | None = None) -> ChangeDiff:
+        diff = project_service(http).change_diff(change_id, path)
         if diff is None:
             raise HTTPException(status_code=404, detail="snapshot not found or expired")
         return diff

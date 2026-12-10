@@ -15,6 +15,7 @@ from remote_code_assistant.client.commands.parser import flag, parse
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.doctor import DoctorReport, run_checks
 from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.client.projects import local_mappings
 from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import EXIT_FAILED
 
@@ -66,6 +67,7 @@ def run_standalone(settings: Settings, *, as_json: bool) -> None:
         report = run_checks(
             client=connection, server_url=options.server_url, verify_tls=options.verify_tls,
             local_project=(options.project or Path.cwd()).expanduser(), client_version=__version__,
+            use=options.use, mappings=local_mappings(settings),
         )
     finally:
         if connection is not None:

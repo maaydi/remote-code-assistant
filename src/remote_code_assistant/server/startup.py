@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from pathlib import Path
 
 import typer
 import uvicorn
@@ -13,10 +12,10 @@ from fastapi import FastAPI
 from remote_code_assistant.cli.common import is_loopback, warn
 from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
-from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.authentication import MIN_TOKEN_LENGTH, generate_token
 from remote_code_assistant.security.tokens import TokenStore
 from remote_code_assistant.server.operations import build_operations
+from remote_code_assistant.server.projects import resolve_specs
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 LABEL = "Remote Code Assistant server"
@@ -29,9 +28,9 @@ def serve(
     *,
     app_factory: Callable[..., FastAPI],
 ) -> None:
-    """Start the server for ``settings.server.project`` (default: the current directory)."""
+    """Start the server for the configured projects (default: the current directory as the only one)."""
     ss = settings.server
-    root = gitcmd.repo_root(ss.project or Path.cwd())
+    specs = resolve_specs(settings)
     if bool(ss.tls_cert) != bool(ss.tls_key):
         raise ConfigurationError("--tls-cert and --tls-key must be provided together")
 
@@ -53,18 +52,29 @@ def serve(
                  "Only use this on a trusted network, or configure --tls-cert/--tls-key or an SSH tunnel.")
 
     logging.basicConfig(level=log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    operations = build_operations(settings, root, secret)
+    operations = build_operations(settings, specs, secret)
     if operations.state_dir:
         typer.echo(f"State (jobs, audit log): {operations.state_dir}", err=True)
-    service = SnapshotService(
-        root,
-        max_file_bytes=ss.max_file_bytes,
-        max_total_bytes=ss.max_total_bytes,
-        cache_ttl_seconds=ss.cache_ttl_seconds,
+    services = {
+        spec.name: SnapshotService(
+            spec.root,
+            max_file_bytes=ss.max_file_bytes,
+            max_total_bytes=ss.max_total_bytes,
+            cache_ttl_seconds=ss.cache_ttl_seconds,
+        )
+        for spec in specs
+    }
+    app = app_factory(
+        services, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert), ops=operations,
     )
-    app = app_factory(service, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert), ops=operations)
     scheme = "https" if ss.tls_cert else "http"
-    typer.echo(f"{LABEL} serving {root} on {scheme}://{ss.host}:{ss.port}  (Ctrl+C to stop)")
+    address = f"{scheme}://{ss.host}:{ss.port}"
+    if len(specs) == 1:
+        typer.echo(f"{LABEL} serving {specs[0].root} on {address}  (Ctrl+C to stop)")
+    else:
+        typer.echo(f"{LABEL} serving {len(specs)} projects on {address}  (Ctrl+C to stop)")
+        for spec in specs:
+            typer.echo(f"  {spec.name}: {spec.root}")
     uvicorn.run(
         app,
         host=ss.host,

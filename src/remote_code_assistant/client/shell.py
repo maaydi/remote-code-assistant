@@ -18,6 +18,7 @@ from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.commands.info import agent_summary, load_capabilities, transport_label
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.client.projects import choose_project, local_mappings
 from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import EXIT_FAILED, ConfigurationError, RcaError
 from remote_code_assistant.models import ClientMetadata
@@ -37,15 +38,19 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
         metadata=ClientMetadata(),
     ) as connection:
         projects = connection.projects().projects
-        if len(projects) != 1:
-            raise ConfigurationError("the server must expose exactly one project")
-        connection.metadata.project = projects[0]
+        mappings = local_mappings(settings)
+        name, local = choose_project(
+            projects, use=client.use, mappings=mappings, here=(client.project or Path.cwd()).expanduser(),
+        )
+        connection.metadata.project = name
         yield CommandContext(
             connection=connection,
-            local_project=(client.project or Path.cwd()).expanduser(),
+            local_project=local.expanduser(),
             registry=default_registry(),
             verify_tls=client.verify_tls,
             prompts=dict(settings.prompts),
+            project_paths=mappings,
+            projects=list(projects),
         )
 
 
@@ -111,7 +116,8 @@ def run_shell(settings: Settings, *, plain: bool = False) -> None:
         url = context.connection.base_url
         output.secho(f"\n  Remote Code Assistant {__version__}", bold=True)
         output.echo(f"  Server   {url}   ({transport_label(url, context.verify_tls)})")
-        output.echo(f"  Project  {context.project}  ->  {context.local_project}")
+        several = f"   ({len(context.projects)} projects on this server; /projects lists them)" if len(context.projects) > 1 else ""
+        output.echo(f"  Project  {context.project}  ->  {context.local_project}{several}")
         output.echo(f"  Agent    {agent_summary(load_capabilities(context))}")
         output.echo("\n  /help for commands, /doctor if something looks wrong.\n")
         reader = open_reader(context, interactive=interactive, plain=plain)

@@ -140,7 +140,8 @@ class RcaCompleter(Completer):
         if kind == "job":
             candidates = ((short_id(job.id), job.status) for job in self.activity.jobs)
         elif kind == "project":
-            candidates = ((self.context.project, "project"),) if self.context.project else ()
+            names = self.context.projects or ([self.context.project] if self.context.project else [])
+            candidates = ((name, "project") for name in names)
         elif kind == "command":
             candidates = ((name.lstrip("/"), "") for name in registry.visible_names())
         elif kind == "template" and word.startswith("@"):

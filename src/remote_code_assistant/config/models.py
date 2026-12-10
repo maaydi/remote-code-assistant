@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +11,20 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from remote_code_assistant.config.prompts import validate_templates
 
 MiB = 1024 * 1024
+
+# A project name becomes a folder name (job history) and an URL query value, so it is kept plain.
+PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
+
+
+def check_project_name(name: str) -> str:
+    """``name`` if it is a valid ``[projects.<name>]`` key, else ``ValueError`` saying what is allowed."""
+    if not PROJECT_NAME.fullmatch(name) or name.endswith(".") or name.split(".")[0].lower() in _DEVICE_NAMES:
+        raise ValueError(
+            f"project name {name!r} is not allowed: use 1-64 letters, digits, '.', '_' or '-', "
+            "starting with a letter or digit, and not a reserved device name"
+        )
+    return name
 
 
 class _Section(BaseModel):
@@ -51,12 +66,31 @@ class NotificationSettings(_Section):
         return value or None
 
 
+class ExecutionSettings(_Section):
+    """How many agent jobs one server runs at once, across all its projects."""
+
+    # Each project still runs one job at a time. More than one overall is only allowed with the Docker runtime,
+    # where every job has its own workspace copy; host mode edits the repository in place with no isolation.
+    max_concurrent_jobs: int = Field(default=1, ge=1, le=64)
+
+
+class ProjectSettings(_Section):
+    """One ``[projects.<name>]`` table. The server reads ``path``, the client reads ``local_path``."""
+
+    path: Path | None = None  # server: the Git repository this project serves
+    enabled: bool = True  # server: ``false`` keeps the entry but does not serve it
+    local_path: Path | None = None  # client: where this project's clone lives on this machine
+
+
 class ClientSettings(_Section):
     server_url: str | None = None
     project: Path | None = None
     timeout: float = Field(default=120.0, gt=0)
     ca_cert: Path | None = None
     verify_tls: bool = True
+    # Which of the server's projects to work on when it exposes several (``rca --use NAME``). Unset: the
+    # project whose ``[projects.<name>] local_path`` is the current clone, or the server's only project.
+    use: str | None = None
 
     @property
     def verify(self) -> bool | str:
@@ -96,8 +130,11 @@ class Settings(_Section):
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
+    execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     # Client-side task templates for ``/run @name key=value``; a free-form table, not overridable by environment.
     prompts: dict[str, str] = Field(default_factory=dict)
+    # ``[projects.<name>]``: the server's repositories (``path``) and/or the client's clones (``local_path``).
+    projects: dict[str, ProjectSettings] = Field(default_factory=dict)
     # Set by the loader; neither is part of the configuration itself.
     config_file: Path | None = Field(default=None, exclude=True)
     deprecations: list[str] = Field(default_factory=list, exclude=True)
@@ -107,6 +144,22 @@ class Settings(_Section):
     def _valid_templates(cls, value: dict[str, str]) -> dict[str, str]:
         validate_templates(value)
         return value
+
+    @field_validator("projects")
+    @classmethod
+    def _valid_project_names(cls, value: dict[str, ProjectSettings]) -> dict[str, ProjectSettings]:
+        for name in value:
+            check_project_name(name)
+        return value
+
+    @model_validator(mode="after")
+    def _parallel_jobs_need_isolation(self) -> Settings:
+        if self.execution.max_concurrent_jobs > 1 and self.copilot.runtime != "docker":
+            raise ValueError(
+                "execution.max_concurrent_jobs above 1 requires copilot.runtime = \"docker\": "
+                "the host runtime edits the repositories in place and is not isolated"
+            )
+        return self
 
     @property
     def token(self) -> str | None:
@@ -119,4 +172,5 @@ SECTIONS: dict[str, type[_Section]] = {
     "security": SecuritySettings,
     "copilot": CopilotSettings,
     "notifications": NotificationSettings,
+    "execution": ExecutionSettings,
 }

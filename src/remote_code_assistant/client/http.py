@@ -41,6 +41,8 @@ M = TypeVar("M", bound=BaseModel)
 
 SERVICE_LABEL = "server"
 TOKEN_ENV = "RCA_TOKEN"
+# The only routes that are not about one project.
+_PROJECT_FREE = ("/health", "/api/v1/projects")
 
 
 @dataclass(frozen=True)
@@ -183,7 +185,10 @@ class HttpClient:
         )
         headers = {"Accept": "text/event-stream", "Last-Event-ID": str(offset)}
         try:
-            with self._http.stream("GET", f"/api/v1/jobs/{job_id}/stream", headers=headers, timeout=timeout) as response:
+            path = f"/api/v1/jobs/{job_id}/stream"
+            with self._http.stream(
+                "GET", path, headers=headers, timeout=timeout, params=self._scoped(path, None),
+            ) as response:
                 if response.status_code >= 400:
                     response.read()
                     self._raise_for_status(response)
@@ -204,9 +209,19 @@ class HttpClient:
         return self._request("POST", "/api/v1/checkpoint", CommitResponse, json=body)
 
     # ------------------------------------------------------------- internals
+    def _scoped(self, path: str, params: dict[str, Any] | None) -> dict[str, Any] | None:
+        """``params`` plus the selected project, for every route that belongs to one project.
+
+        Servers with a single project ignore it on routes that never needed it, so it is always safe to send.
+        """
+        if self.metadata.project is None or path in _PROJECT_FREE:
+            return params
+        return {**(params or {}), "project": self.metadata.project}
+
     def _request(self, method: str, path: str, model: type[M], **kwargs: Any) -> M:
-        if self.metadata.project is not None and path.startswith(("/api/v1/status", "/api/v1/changes")):
-            kwargs["params"] = {**kwargs.get("params", {}), "project": self.metadata.project}
+        params = self._scoped(path, kwargs.get("params"))
+        if params is not None:
+            kwargs["params"] = params
         try:
             response = self._http.request(method, path, **kwargs)
         except httpx.TimeoutException as exc:

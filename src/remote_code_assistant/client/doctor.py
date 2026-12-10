@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -17,8 +18,10 @@ from typing import Any, Literal
 from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import url_is_plaintext_remote
 from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.client.projects import choose_project
 from remote_code_assistant.domain.exceptions import (
     AuthenticationError,
+    ConfigurationError,
     GitCommandError,
     NotAGitRepositoryError,
     ServerError,
@@ -78,9 +81,15 @@ def run_checks(
     verify_tls: bool,
     local_project: Path,
     client_version: str = __version__,
+    use: str | None = None,
+    mappings: Mapping[str, Path] | None = None,
 ) -> DoctorReport:
-    """Run every check in order. ``client`` is ``None`` when no server URL is configured."""
-    return _Run(client, server_url, verify_tls, local_project, client_version).run()
+    """Run every check in order. ``client`` is ``None`` when no server URL is configured.
+
+    ``use`` and ``mappings`` are the client's project choice and ``[projects.<name>] local_path`` entries; they
+    only matter while the client has not selected a project yet (a session has).
+    """
+    return _Run(client, server_url, verify_tls, local_project, client_version, use, dict(mappings or {})).run()
 
 
 # ----------------------------------------------------------------------- helpers
@@ -124,8 +133,12 @@ class _Run:
     verify_tls: bool
     local_project: Path
     client_version: str
+    use: str | None = None
+    mappings: dict[str, Path] = field(default_factory=dict)
     health: HealthResponse | None = None
     authorized: bool = False
+    projects: list[str] = field(default_factory=list)
+    project_chosen: bool = False
     capabilities: CapabilitiesResponse | None = None
     capabilities_error: str | None = None
     local_root: Path | None = None
@@ -133,13 +146,16 @@ class _Run:
     def run(self) -> DoctorReport:
         server = self._server()
         token = self._token()
+        project = self._project()
+        if self.project_chosen:
+            self._load_capabilities()  # needs the project: each one has its own agent and limits
         tls = self._tls()
         version = self._version()
         git = self._git()  # before the repository check, which needs to know whether git exists
         repo = self._repository(git)
         agent = self._agent()
         remote = self._remote_tree()
-        checks = [server, token, tls, version, repo, git, agent, remote]
+        checks = [server, token, project, tls, version, repo, git, agent, remote]
         backups = self._old_backups()
         if backups is not None:
             checks.append(backups)
@@ -192,7 +208,7 @@ class _Run:
         except ServerError as exc:
             return Check("token", title, "fail", str(exc), "Re-run /doctor; if it persists, check the server log.")
         self.authorized = True
-        self._load_capabilities()
+        self.projects = list(projects)
         return Check("token", title, "ok", f"token accepted; the server exposes {', '.join(projects) or 'no project'}")
 
     def _load_capabilities(self) -> None:
@@ -201,6 +217,32 @@ class _Run:
             self.capabilities = self.client.capabilities(refresh=True)  # fresh: a fix must show up now
         except ServerError as exc:
             self.capabilities_error = str(exc)
+
+    # 2b ----------------------------------------------------------------- project
+    def _project(self) -> Check:
+        """The project the other checks look at, and the local clone that goes with it."""
+        title = "Project selected"
+        if not self.authorized or self.client is None:
+            return _skip("project", title, "needs a reachable server and an accepted token")
+        if self.client.metadata.project is None:  # a session has chosen already; a standalone run chooses here
+            try:
+                name, local = choose_project(
+                    self.projects, use=self.use, mappings=self.mappings, here=self.local_project,
+                )
+            except ConfigurationError as exc:
+                message = str(exc)
+                return Check(
+                    "project", title, "fail", message.splitlines()[0],
+                    "Choose one with --use NAME, and map your clone: [projects.NAME] local_path = \"<clone>\" "
+                    "in the client configuration." if self.projects else
+                    "Ask the server administrator which projects your token may use (rca token list).",
+                )
+            self.client.metadata.project = name
+            self.local_project = local.expanduser()
+        self.project_chosen = True
+        name = self.client.metadata.project
+        count = f" (the server exposes {len(self.projects)})" if len(self.projects) > 1 else ""
+        return Check("project", title, "ok", f"{name} -> {self.local_project}{count}")
 
     # 3 ------------------------------------------------------------------- tls
     def _tls(self) -> Check:
@@ -281,6 +323,8 @@ class _Run:
         title = "Agent"
         if not self.authorized:
             return _skip("agent", title, "needs a reachable server and an accepted token")
+        if not self.project_chosen:
+            return _skip("agent", title, "no project selected")
         caps = self.capabilities
         if caps is None:
             return Check(
@@ -311,6 +355,8 @@ class _Run:
         title = "Remote working tree"
         if not self.authorized or self.client is None:
             return _skip("remote_tree", title, "needs a reachable server and an accepted token")
+        if not self.project_chosen:
+            return _skip("remote_tree", title, "no project selected")
         try:
             summary = self.client.status()
         except ServerError as exc:

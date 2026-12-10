@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -96,15 +97,25 @@ def _toml_value(value: Any) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key, ensure_ascii=False)
+
+
 def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
+    """TOML for ``{section: {key: value}}``; a value that is itself a mapping becomes a ``[section.key]`` table."""
     lines: list[str] = []
     for section, values in data.items():
-        items = {k: v for k, v in values.items() if v is not None}
-        if not items:
-            continue
-        lines.append(f"[{section}]")
-        lines.extend(f"{key} = {_toml_value(value)}" for key, value in items.items())
-        lines.append("")
+        items = {k: v for k, v in values.items() if v is not None and not isinstance(v, Mapping)}
+        if items:
+            lines.append(f"[{section}]")
+            lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in items.items())
+            lines.append("")
+        for name, table in values.items():
+            nested = {k: v for k, v in table.items() if v is not None} if isinstance(table, Mapping) else {}
+            if nested:
+                lines.append(f"[{section}.{_toml_key(name)}]")
+                lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in nested.items())
+                lines.append("")
     return "\n".join(lines)
 
 

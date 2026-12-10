@@ -13,7 +13,8 @@ from remote_code_assistant.config import load_settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.agents import CopilotAgent
 from remote_code_assistant.server.api import create_app
-from remote_code_assistant.server.jobs import JobManager
+from remote_code_assistant.server.jobs import JobManager, JobSlots
+from remote_code_assistant.server.projects import ProjectRegistry, ProjectRuntime
 from remote_code_assistant.server.runtime import create_runtime
 from remote_code_assistant.server.startup import serve
 
@@ -21,7 +22,7 @@ from remote_code_assistant.server.startup import serve
 @handle_errors
 def server(
     ctx: typer.Context,
-    project: Annotated[Path | None, typer.Option("--project", "-p", help="Repository to expose.")] = None,
+    project: Annotated[Path | None, typer.Option("--project", "-p", help="Repository to expose (one project; several: [projects.NAME] in the configuration).")] = None,
     host: Annotated[str | None, typer.Option(help="Bind address (default: 127.0.0.1).")] = None,
     port: Annotated[int | None, typer.Option(help="TCP port (default: 8765).")] = None,
     token: Annotated[str | None, typer.Option(help="Shared token; prefer RCA_TOKEN.")] = None,
@@ -37,7 +38,7 @@ def server(
     state_dir: Annotated[Path | None, typer.Option("--state-dir", help="Where jobs and the audit log are kept.")] = None,
     tokens_file: Annotated[Path | None, typer.Option("--tokens-file", help="Named, scoped tokens (see rca token).")] = None,
 ) -> None:
-    """Serve one Git project on the remote machine."""
+    """Serve one or more Git projects on the remote machine."""
     parent = ctx.obj or {}
     inherited_token = parent.get("overrides", {}).get("security", {}).get("token")
     settings = load_settings(config or parent.get("config"), {
@@ -50,12 +51,12 @@ def server(
         "copilot": {"runtime": copilot_runtime, "executable": copilot_executable},
     })
     report_deprecations(settings)
-    def app_factory(service, secret, *, max_request_bytes, tls, ops):
-        jobs = None
+
+    def app_factory(services, secret, *, max_request_bytes, tls, ops):
+        """``services`` maps each project's name to its snapshot service."""
+        copilot_token = None
+        slots = JobSlots(settings.execution.max_concurrent_jobs)
         if settings.copilot.enabled:
-            for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
-                if path and path.expanduser().resolve().is_relative_to(service.root.resolve()):
-                    raise ConfigurationError("server configuration and TLS files must be outside the Copilot project")
             copilot_token = os.environ.get("COPILOT_GITHUB_TOKEN")
             if settings.copilot.runtime == "host":
                 warn(
@@ -63,16 +64,26 @@ def server(
                     "server account's files, credentials, Git metadata, and network."
                 )
                 copilot_token = copilot_token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-            runtime = create_runtime(
-                service.root, settings.copilot,
-                forbidden_secrets=tuple(value for value in (secret, copilot_token) if value),
-            )
-            jobs = JobManager(
-                service, CopilotAgent(runtime, settings.copilot), settings.copilot,
-                copilot_token, store=ops.store, notifier=ops.notifier,
-            )
+        runtimes = []
+        for name, service in services.items():
+            jobs = None
+            if settings.copilot.enabled:
+                for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
+                    if path and path.expanduser().resolve().is_relative_to(service.root.resolve()):
+                        raise ConfigurationError(
+                            "server configuration and TLS files must be outside the Copilot project"
+                        )
+                runtime = create_runtime(
+                    service.root, settings.copilot,
+                    forbidden_secrets=tuple(value for value in (secret, copilot_token) if value),
+                )
+                jobs = JobManager(
+                    service, CopilotAgent(runtime, settings.copilot), settings.copilot, copilot_token,
+                    store=ops.stores.get(name), notifier=ops.notifiers.get(name), name=name, slots=slots,
+                )
+            runtimes.append(ProjectRuntime(name, service, jobs, settings.copilot))
         return create_app(
-            service, secret, max_request_bytes=max_request_bytes, jobs=jobs, copilot=settings.copilot, tls=tls,
+            ProjectRegistry(runtimes), secret, max_request_bytes=max_request_bytes, tls=tls,
             tokens=ops.tokens, audit=ops.audit, rate_limit_per_minute=ops.rate_limit_per_minute,
         )
 

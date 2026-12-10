@@ -21,6 +21,7 @@ from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.models import API_VERSION
 from remote_code_assistant.models import AgentCapability, CapabilitiesResponse, LimitsInfo
 from remote_code_assistant.server.agents import AgentStatus
+from remote_code_assistant.server.jobs import JobSlots
 
 COPILOT = "copilot"
 TOKEN_VARIABLE = "COPILOT_GITHUB_TOKEN"
@@ -47,6 +48,7 @@ class CapabilityService:
         *,
         root: Path,
         version: str,
+        name: str | None = None,
         started_at: datetime,
         tls: bool,
         jobs: Any | None,
@@ -55,6 +57,7 @@ class CapabilityService:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.root = root
+        self.name = name or root.name  # the project's public name
         self.version = version
         self.started_at = started_at
         self.tls = tls
@@ -67,15 +70,17 @@ class CapabilityService:
 
     def capabilities(self, *, refresh: bool = False) -> CapabilitiesResponse:
         s = self.settings
+        slots = getattr(self.jobs, "slots", None)
         return CapabilitiesResponse(
             version=self.version,
             api_version=API_VERSION,
-            project=self.root.name,
+            project=self.name,
             default_agent=COPILOT,
             agents=[self.copilot(refresh=refresh)],
             limits=LimitsInfo(
                 timeout=s.timeout, max_timeout=s.max_timeout,
                 max_output_bytes=s.max_output_bytes, max_jobs=s.max_jobs,
+                max_concurrent_jobs=slots.limit if isinstance(slots, JobSlots) else 1,
             ),
             tls=self.tls,
             started_at=self.started_at,

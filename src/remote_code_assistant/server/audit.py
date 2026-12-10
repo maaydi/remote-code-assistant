@@ -1,7 +1,8 @@
 """Append-only audit log: who did what, and when. Never any content.
 
-One JSON object per line: time, actor (token name), client address, HTTP method, path, status and duration.
-The query string, request/response bodies, prompts, file contents and tokens are never written. The file is
+One JSON object per line: time, actor (token name), project (``-`` when the call names none), client address,
+HTTP method, path, status and duration. The query string, request/response bodies, prompts, file contents and
+tokens are never written. The file is
 rotated to ``audit.jsonl.1`` at a size limit so it cannot fill the disk.
 """
 
@@ -82,6 +83,7 @@ class AuditMiddleware:
             self.audit.record(
                 ts=began,
                 actor=_SAFE.sub("?", str(state.get("actor") or "-")),
+                project=_SAFE.sub("?", str(state.get("project") or "-")),
                 client=client[0] if client else "-",
                 method=scope["method"],
                 path=_SAFE.sub("?", scope["path"]),

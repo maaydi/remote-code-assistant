@@ -17,6 +17,7 @@ from remote_code_assistant.client.commands.doctor import run_standalone
 from remote_code_assistant.client.shell import open_context, open_local_context, run_shell
 from remote_code_assistant.config import (
     LOCAL_CONFIG_NAME,
+    ProjectSettings,
     Settings,
     load_settings,
     render_toml,
@@ -90,6 +91,10 @@ def main(
     config: Annotated[Path | None, typer.Option("--config", "-c", help="Configuration file.")] = None,
     server_url: Annotated[str | None, typer.Option("--server", help="Remote server URL.")] = None,
     project: Annotated[Path | None, typer.Option("--project", "-p", help="Corresponding local Git repository.")] = None,
+    use: Annotated[
+        str | None,
+        typer.Option("--use", help="Server project to work on when it exposes several (see rca projects)."),
+    ] = None,
     token: Annotated[str | None, typer.Option(help="Shared token; prefer RCA_TOKEN.")] = None,
     ca_cert: Annotated[Path | None, typer.Option("--ca-cert")] = None,
     insecure: Annotated[bool, typer.Option("--insecure", help="Disable TLS verification.")] = False,
@@ -101,7 +106,7 @@ def main(
         "overrides": {
             "client": {
                 "server_url": server_url, "project": project, "ca_cert": ca_cert,
-                "verify_tls": False if insecure else None, "timeout": timeout,
+                "verify_tls": False if insecure else None, "timeout": timeout, "use": use,
             },
             "security": {"token": token},
         },
@@ -149,6 +154,15 @@ def init(
         with open_context(settings) as context:
             typer.echo(f"Remote project: {context.require_project()}")
             typer.echo(f"Local project: {context.local_project}")
+            chosen, clone, several = context.require_project(), context.local_project, len(context.projects) > 1
+        if several:
+            # A server with several projects: remember which project this clone is, so later commands find it
+            # without --use (and a pull can never land in the wrong clone).
+            entry = settings.projects.get(chosen) or ProjectSettings()
+            entry.local_path = gitcmd.repo_root(clone)
+            settings.projects[chosen] = entry
+            settings.client.use = None
+            typer.echo(f"Mapped project {chosen!r} to this clone ([projects.{chosen}] local_path).")
     else:
         secret = secret or generate_token()
         settings = _load(ctx.obj["config"], {
@@ -169,7 +183,7 @@ def _selected_command(ctx: typer.Context, remote_project: str | None, line: str)
     settings = _load(ctx.obj["config"], ctx.obj["overrides"])
     with open_context(settings) as context:
         if remote_project is not None:
-            deprecated("naming the remote project on a command", "rca use PROJECT (one project per server in 3.x)")
+            deprecated("naming the remote project on a command", "rca --use PROJECT COMMAND")
             if remote_project != context.require_project():
                 raise ConfigurationError(f"unknown remote project {remote_project!r}; use rca projects")
         context.registry.dispatch(line, context)
@@ -187,7 +201,7 @@ def _flags(**enabled: bool) -> list[str]:
 
 
 ProjectArgument = Annotated[
-    str | None, typer.Argument(help="Deprecated: the server has one project.", show_default=False),
+    str | None, typer.Argument(help="Deprecated: use the global --use NAME.", show_default=False),
 ]
 
 
@@ -212,14 +226,14 @@ def doctor(
 @app.command("projects", cls=UniqueOptionsCommand)
 @handle_errors
 def projects(ctx: typer.Context) -> None:
-    """List the projects the server exposes."""
+    """List the projects the server offers you and the local clone each is mapped to."""
     _selected_command(ctx, None, "/projects")
 
 
 @app.command("use", cls=UniqueOptionsCommand)
 @handle_errors
 def use(ctx: typer.Context, project: Annotated[str | None, typer.Argument(help="Project name.")] = None) -> None:
-    """Confirm the project to work on (a server exposes one in 3.x)."""
+    """Check that a project exists and which local clone it maps to. Other commands choose with `rca --use NAME`."""
     _selected_command(ctx, None, join(["/use", *([project] if project else [])]))
 
 

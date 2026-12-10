@@ -89,15 +89,22 @@ class Info(Command):
             else:
                 rows.append(("Started", f"{started}   (job history is cleared when the server restarts)"))
             if capabilities.token_name:
-                rows.append(("Token", f"{capabilities.token_name}{dot}scopes: {', '.join(capabilities.scopes) or 'none'}"))
+                only = f"{dot}projects: {', '.join(capabilities.token_projects)}" if capabilities.token_projects else ""
+                rows.append((
+                    "Token", f"{capabilities.token_name}{dot}scopes: {', '.join(capabilities.scopes) or 'none'}{only}",
+                ))
         rows.append(("Project", f"{context.require_project()}  ->  {context.local_project}"))
+        if len(context.projects) > 1:
+            others = ", ".join(name for name in context.projects if name != context.project)
+            rows.append(("Others", f"{others}   (/use NAME to switch)"))
         rows.append(("Agent", agent_summary(capabilities)))
         if capabilities is not None:
             limits = capabilities.limits
+            parallel = f"{dot}{limits.max_concurrent_jobs} jobs at once" if limits.max_concurrent_jobs > 1 else ""
             rows.append((
                 "Limits",
                 f"timeout {limits.timeout}s (max {limits.max_timeout}s){dot}"
-                f"output {human_size(limits.max_output_bytes)}{dot}{limits.max_jobs} jobs kept",
+                f"output {human_size(limits.max_output_bytes)}{dot}{limits.max_jobs} jobs kept{parallel}",
             ))
         for label, value in rows:
             output.echo(f"  {label:<9}{value}")

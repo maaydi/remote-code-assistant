@@ -19,14 +19,15 @@ class StaleCommitError(RuntimeError):
 
 
 class CommitService:
-    def __init__(self, service: SnapshotService, jobs: JobManager | None = None) -> None:
+    def __init__(self, service: SnapshotService, jobs: JobManager | None = None, name: str | None = None) -> None:
         self.service = service
         self.jobs = jobs
+        self.name = name or service.root.name  # the project's public name (not necessarily its folder name)
         self.lock = threading.Lock()
 
     def commit(self, request: CommitRequest) -> CommitResponse:
         root = self.service.root
-        if request.project != root.name:
+        if request.project != self.name:
             raise LookupError("unknown project")
         if not request.message.strip():
             raise ConfigurationError("commit message cannot be empty")

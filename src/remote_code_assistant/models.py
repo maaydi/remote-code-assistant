@@ -1,4 +1,4 @@
-"""Metadata exchanged between the client and the single-project server."""
+"""Metadata exchanged between the client and the server."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -101,6 +101,8 @@ class LimitsInfo(BaseModel):
     max_timeout: int
     max_output_bytes: int
     max_jobs: int
+    # Additive in 3.4: jobs the whole server runs at once (each project runs one at a time). Older servers omit it.
+    max_concurrent_jobs: int = 1
 
 
 class CapabilitiesResponse(BaseModel):
@@ -119,3 +121,5 @@ class CapabilitiesResponse(BaseModel):
     retention_days: int | None = None
     token_name: str | None = None
     scopes: list[str] = Field(default_factory=list)
+    # Additive in 3.4: the projects this token is limited to; empty means every project of the server.
+    token_projects: list[str] = Field(default_factory=list)
