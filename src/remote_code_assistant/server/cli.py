@@ -85,6 +85,7 @@ def server(
         return create_app(
             ProjectRegistry(runtimes), secret, max_request_bytes=max_request_bytes, tls=tls,
             tokens=ops.tokens, audit=ops.audit, rate_limit_per_minute=ops.rate_limit_per_minute,
+            agents=settings.agents,
         )
 
     serve(settings, log_level, app_factory=app_factory)

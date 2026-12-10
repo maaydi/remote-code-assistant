@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from remote_code_assistant import __version__
-from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.config import AgentConfig, CopilotSettings, Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
 from remote_code_assistant.domain.models import ChangeSet
 from remote_code_assistant.models import (
@@ -48,13 +48,20 @@ def create_app(
     projects: SnapshotService | ProjectRegistry, token: str | None, *, max_request_bytes: int = 1024 * 1024,
     jobs: JobManager | None = None, copilot: CopilotSettings | None = None, tls: bool = False,
     tokens: TokenStore | None = None, audit: AuditLog | None = None, rate_limit_per_minute: int = 0,
+    agents: list[AgentConfig] | None = None, settings: Settings | None = None,
 ) -> FastAPI:
     """``projects`` is a :class:`ProjectRegistry`, or a single service (then ``jobs`` and ``copilot`` describe it)."""
+    configured_agents = tuple((settings.agents if settings is not None else []) if agents is None else agents)
     if isinstance(projects, ProjectRegistry):
         registry = projects
+        if configured_agents:
+            for runtime in registry:
+                if not runtime.agent_configs:
+                    runtime.agent_configs = configured_agents
     else:
         registry = ProjectRegistry([ProjectRuntime(
             projects.root.name, projects, jobs, getattr(jobs, "settings", None) or copilot or CopilotSettings(),
+            configured_agents,
         )])
     started_at = datetime.now(UTC)
     capabilities = {
@@ -88,6 +95,16 @@ def create_app(
     def current(request: Request) -> ProjectRuntime:
         found: ProjectRuntime = request.state.runtime
         return found
+
+    def enabled_agents(runtime: ProjectRuntime) -> list[str]:
+        """Names from configuration only; this intentionally never probes a CLI."""
+        if runtime.agent_configs:
+            return [agent.name for agent in runtime.agent_configs if agent.enabled]
+        if runtime.jobs is not None and runtime.settings.enabled:
+            return [COPILOT]
+        if runtime.settings.enabled:
+            return [COPILOT]
+        return []
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -127,6 +144,11 @@ def create_app(
     run_in_query = require(RUN)
     checkpoints = require(CHECKPOINT, project=False)
 
+    @app.get("/api/v1/agents/available", response_model=list[str], dependencies=read)
+    def list_available_agents(http: Request) -> list[str]:
+        """List enabled agent names without running any agent CLI process."""
+        return enabled_agents(current(http))
+
     @app.get("/api/v1/capabilities", response_model=CapabilitiesResponse, dependencies=read)
     def get_capabilities(request: Request, refresh: bool = False) -> CapabilitiesResponse:
         response = capabilities[current(request).name].capabilities(refresh=refresh)
@@ -139,9 +161,15 @@ def create_app(
     # agent is the only thing the route knows about providers; everything else is the job manager's.
     @app.post("/api/v1/agents/{agent}/execute", response_model=JobResponse, status_code=202, dependencies=run_in_body)
     def execute(agent: str, http: Request, body: AgentRequest) -> JobResponse:
-        if agent != COPILOT:
-            raise HTTPException(status_code=404, detail=f"unknown agent: {agent}")
         runtime = lookup(http, body.project)
+        if runtime.agent_configs:
+            if agent not in enabled_agents(runtime):
+                raise HTTPException(status_code=409, detail=f"agent is not enabled: {agent}")
+        elif agent == COPILOT:
+            if runtime.jobs is None or not runtime.settings.enabled:
+                raise HTTPException(status_code=503, detail="Copilot execution is disabled on the server")
+        else:
+            raise HTTPException(status_code=404, detail=f"unknown agent: {agent}")
         try:
             return manager(runtime).create(body)
         except LookupError as exc:

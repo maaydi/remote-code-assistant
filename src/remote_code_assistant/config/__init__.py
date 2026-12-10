@@ -2,6 +2,7 @@
 
 from remote_code_assistant.config.loader import load_settings, render_toml, write_settings
 from remote_code_assistant.config.models import (
+    AgentConfig,
     ClientSettings,
     CopilotSettings,
     ExecutionSettings,
@@ -16,6 +17,7 @@ from remote_code_assistant.config.paths import LOCAL_CONFIG_NAME, user_config_pa
 
 __all__ = [
     "LOCAL_CONFIG_NAME",
+    "AgentConfig",
     "ClientSettings",
     "CopilotSettings",
     "ExecutionSettings",

@@ -8,7 +8,7 @@ from conftest import TOKEN, FakeAgent, git, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant import __version__
-from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.config import AgentConfig, CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.agents import CodingAgent, CopilotAgent
 from remote_code_assistant.server.api import create_app
@@ -51,6 +51,60 @@ def capabilities(api, **params):
 
 
 # ------------------------------------------------------------------ the endpoint
+def test_available_agents_lists_enabled_configuration_without_cli(repo, monkeypatch):
+    settings = CopilotSettings(enabled=True)
+    manager = JobManager(make_service(repo), FakeAgent(repo), settings, "dummy-token")
+    agents = [
+        AgentConfig(name="copilot", enabled=True),
+        AgentConfig(name="claude", enabled=True),
+        AgentConfig(name="gemini", enabled=False),
+    ]
+
+    with TestClient(create_app(make_service(repo), TOKEN, jobs=manager, agents=agents)) as api:
+        response = api.get("/api/v1/agents/available", headers=AUTH)
+
+    assert response.status_code == 200
+    assert response.json() == ["copilot", "claude"]
+
+
+def test_available_agents_requires_authentication(repo):
+    with TestClient(create_app(make_service(repo), TOKEN, agents=[AgentConfig(name="claude")])) as api:
+        assert api.get("/api/v1/agents/available").status_code == 401
+
+
+def test_execute_accepts_enabled_non_copilot_agent(repo):
+    settings = CopilotSettings(enabled=True)
+    manager = JobManager(make_service(repo), FakeAgent(repo), settings, "dummy-token")
+    with TestClient(create_app(
+        make_service(repo), TOKEN, jobs=manager,
+        agents=[AgentConfig(name="claude", enabled=True)],
+    )) as api:
+        response = api.post(
+            "/api/v1/agents/claude/execute",
+            headers=AUTH,
+            json={"project": repo.name, "prompt": "test", "idempotency_key": "claude-test"},
+        )
+
+    assert response.status_code == 202
+
+
+def test_execute_rejects_disabled_agent_with_conflict(repo):
+    settings = CopilotSettings(enabled=True)
+    manager = JobManager(make_service(repo), FakeAgent(repo), settings, "dummy-token")
+    with TestClient(create_app(
+        make_service(repo), TOKEN, jobs=manager,
+        agents=[AgentConfig(name="claude", enabled=False)],
+    )) as api:
+        response = api.post(
+            "/api/v1/agents/claude/execute",
+            headers=AUTH,
+            json={"project": repo.name, "prompt": "test", "idempotency_key": "claude-disabled"},
+        )
+
+    assert response.status_code == 409
+    assert "not enabled" in response.json()["detail"]
+
+
 def test_capabilities_require_authentication(repo):
     with TestClient(create_app(make_service(repo), TOKEN)) as api:
         assert api.get("/api/v1/capabilities").status_code == 401
