@@ -16,6 +16,21 @@ def config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
 
+DEFAULT_REGISTRY_IMAGE = "ghcr.io/rca-agents"
+
+
+def get_default_agent_image(name: str) -> str:
+    """Return the default Docker image for an agent by name.
+
+    Args:
+        name: The agent name (e.g., "copilot", "gitingest-crawler").
+
+    Returns:
+        Full image reference like "ghcr.io/rca-agents/copilot".
+    """
+    return f"{DEFAULT_REGISTRY_IMAGE}/{name}"
+
+
 def user_config_path() -> Path:
     return config_home() / "remote-code-assistant" / "config.toml"
 

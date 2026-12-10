@@ -71,7 +71,8 @@ def load_settings(
     for section in SECTIONS:
         if section in data and not isinstance(data[section], dict):
             raise ConfigurationError(f"[{section}] must be a configuration table")
-        data.setdefault(section, {})
+        if section in data or section != "copilot":
+            data.setdefault(section, {})
 
     field_names = {section: model.model_fields for section, model in SECTIONS.items()}
     layers = [legacy.read_env(env, field_names, notes), _read_env(env), overrides or {}]
@@ -105,7 +106,23 @@ def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
     """TOML for ``{section: {key: value}}``; a value that is itself a mapping becomes a ``[section.key]`` table."""
     lines: list[str] = []
     for section, values in data.items():
-        items = {k: v for k, v in values.items() if v is not None and not isinstance(v, Mapping)}
+        if isinstance(values, list):
+            for table in values:
+                if not isinstance(table, Mapping):
+                    continue
+                lines.append(f"[[{_toml_key(section)}]]")
+                lines.extend(
+                    f"{_toml_key(key)} = {_toml_value(value)}"
+                    for key, value in table.items()
+                    if value is not None
+                )
+                lines.append("")
+            continue
+        items = {
+            k: v
+            for k, v in values.items()
+            if v is not None and not isinstance(v, (Mapping, list))
+        }
         if items:
             lines.append(f"[{section}]")
             lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in items.items())
@@ -115,6 +132,20 @@ def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
             if nested:
                 lines.append(f"[{section}.{_toml_key(name)}]")
                 lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in nested.items())
+                lines.append("")
+        for name, tables in values.items():
+            if not isinstance(tables, list):
+                continue
+            for table in tables:
+                if not isinstance(table, Mapping):
+                    continue
+                list_name = _toml_key(name)
+                lines.append(f"[[{list_name}]]" if section == list_name else f"[[{section}.{list_name}]]")
+                lines.extend(
+                    f"{_toml_key(key)} = {_toml_value(value)}"
+                    for key, value in table.items()
+                    if value is not None
+                )
                 lines.append("")
     return "\n".join(lines)
 

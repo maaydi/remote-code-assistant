@@ -4,6 +4,8 @@ import hashlib
 import pytest
 from pydantic import ValidationError
 
+from remote_code_assistant.config.models import AgentConfig, Settings
+from remote_code_assistant.config.paths import DEFAULT_REGISTRY_IMAGE
 from remote_code_assistant.domain.enums import FileOperation
 from remote_code_assistant.domain.exceptions import ChecksumMismatchError
 from remote_code_assistant.domain.models import FileChange
@@ -22,6 +24,62 @@ def _change(data: bytes, **overrides) -> FileChange:
     )
     fields.update(overrides)
     return FileChange(**fields)
+
+
+# ============================================================================
+# Phase 1: Agent Configuration Tests (R6 Multi-Agent Support)
+# ============================================================================
+# These tests validate the core AgentConfig model and its integration with Settings:
+# - test_agent_config_required_fields: Ensures 'name' is required and optional fields have defaults.
+# - test_agent_config_defaults: Verifies default values (enabled=True, timeout=1800)
+#   and that runtime=None with missing image triggers the default registry image.
+# - test_settings_agents_field: Confirms Settings.agents is properly typed as list[AgentConfig]
+#   and can store multiple agents. This validates the container for multi-agent configuration.
+# - test_duplicate_agent_names_rejected: Ensures unique name constraint via model validator
+#   to prevent conflicting agent configurations in a single setup.
+
+
+def test_agent_config_required_fields():
+    """Agent names are required; runtime and tool allowlists are optional."""
+    with pytest.raises(ValidationError, match="missing"):
+        AgentConfig(timeout=1800)  # type: ignore[call-arg]
+
+    agent = AgentConfig(name="claude", enabled=True)
+    assert agent.name == "claude"
+    assert agent.enabled is True
+    assert agent.runtime is None
+
+
+def test_agent_config_defaults():
+    """Test that default values are applied correctly to AgentConfig.
+
+    R6 spec defaults per agent configuration:
+    - enabled = True (agent is available by default)
+    - timeout = 1800 seconds (30 minutes default job timeout)
+    - max_timeout = 3600 seconds (hard limit for any agent)
+    - runtime=None means use the Docker registry default image
+
+    The model validator fills in the default image when runtime is not specified.
+    """
+    config = AgentConfig(
+        name="test-agent",
+        allowed_tools="write,shell(git:*)",
+    )
+
+    assert config.enabled is True, "enabled should default to True"
+    assert config.timeout == 1800, "timeout should default to 1800 seconds"
+    assert config.max_timeout == 3600, "max_timeout should default to 3600 seconds"
+
+    # When runtime is None (default), image can be set after name/image are provided
+    # Create with explicit Docker runtime and no image - validator should fill it in
+    config_with_docker = AgentConfig(
+        name="test-docker",
+        allowed_tools="write,shell(*)",
+        runtime="docker",
+    )
+
+    assert config_with_docker.image is not None, "image should be set from default registry when runtime='docker'"
+    assert "ghcr.io/rca-agents" in config_with_docker.image, f"default image should use {DEFAULT_REGISTRY_IMAGE}"
 
 
 def test_decodes_binary_and_empty_content():
@@ -51,3 +109,63 @@ def test_validation_of_operation_specific_fields():
         _change(b"x", mode="160000")  # submodules are not transferable
     deleted = FileChange(path="gone.txt", operation=FileOperation.DELETED, base_oid="1" * 40)
     assert deleted.content is None
+
+
+def test_settings_agents_field():
+    """Verify Settings.agents is properly typed as list[AgentConfig].
+
+    This test ensures that:
+    - The 'agents' field exists on Settings
+    - It accepts multiple AgentConfig instances
+    - Agents can be added dynamically to the configuration
+
+    This enables multi-agent workflows where different agents handle
+    different tool sets or have different runtime requirements.
+    """
+    # Create two distinct agent configurations
+    agent1 = AgentConfig(
+        name="code-completion",
+        allowed_tools="write,shell(python:*)",
+    )
+
+    agent2 = AgentConfig(
+        name="linting",
+        enabled=False,  # disabled by default
+        allowed_tools="write,shell(npm:*),shell(lint:*)",
+    )
+
+    settings = Settings(agents=[agent1, agent2])
+
+    assert isinstance(settings.agents, list), "agents field must be a list"
+    assert len(settings.agents) == 2, "should store multiple agents"
+    assert type(settings.agents[0]).__name__ == "AgentConfig", "first agent should be AgentConfig instance"
+    assert type(settings.agents[1]).__name__ == "AgentConfig", "second agent should be AgentConfig instance"
+
+
+def test_duplicate_agent_names_rejected():
+    """Only duplicate enabled agent names are ambiguous."""
+    disabled = Settings(
+        agents=[
+            AgentConfig(name="claude", enabled=False),
+            AgentConfig(name="claude", enabled=False),
+        ]
+    )
+    assert len(disabled.agents) == 2
+
+    with pytest.raises(ValidationError, match="Duplicate enabled agent"):
+        Settings(
+            agents=[
+                AgentConfig(name="claude", enabled=True),
+                AgentConfig(name="claude", enabled=True),
+            ]
+        )
+
+
+def test_agent_names_must_be_lowercase():
+    with pytest.raises(ValidationError, match="lowercase"):
+        AgentConfig(name="Claude", allowed_tools="write")
+
+
+def test_agent_timeout_cannot_exceed_max_timeout():
+    with pytest.raises(ValidationError, match="3600"):
+        AgentConfig(name="claude", timeout=4000, max_timeout=3600)

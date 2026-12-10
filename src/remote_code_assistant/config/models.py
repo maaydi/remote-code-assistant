@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+import warnings
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from remote_code_assistant.config.paths import DEFAULT_REGISTRY_IMAGE
 from remote_code_assistant.config.prompts import validate_templates
 
 MiB = 1024 * 1024
@@ -124,6 +126,65 @@ class CopilotSettings(_Section):
         return self
 
 
+class AgentConfig(BaseModel):
+    """Configuration for one agent instance."""
+
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Unique agent identifier (lowercase recommended)",
+    )
+
+    enabled: bool = Field(True, description="Whether this agent is available on the server")
+
+    runtime: Literal["docker", "host"] | None = Field(
+        default=None,
+        description=(
+            "Runtime environment ('docker' or 'host'). If docker and image not set, "
+            f"uses default registry image {DEFAULT_REGISTRY_IMAGE}/<name>:latest"
+        ),
+    )
+
+    timeout: int = Field(1800, gt=0, le=3600, description="Timeout in seconds (default 1800, max 3600)")
+
+    max_timeout: int = Field(default=3600, gt=0, description="Hard maximum for any agent")
+
+    allowed_tools: str = Field(
+        default="write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)",
+        description=("Comma-separated tool allowlist. Use 'all' or omit to allow all tools."),
+    )
+
+    # Optional Docker-only field
+    image: str | None = Field(
+        default=None,
+        description=("Docker image name if runtime='docker'. If omitted, uses registry default."),
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _lowercase_name(cls, value: str) -> str:
+        if value != value.lower():
+            raise ValueError("Agent name must be lowercase")
+        return value
+
+    @model_validator(mode="after")
+    def validate_timeout(self) -> AgentConfig:
+        if self.timeout > self.max_timeout:
+            raise ValueError("agent.timeout cannot exceed agent.max_timeout")
+        return self
+
+    @model_validator(mode="after")
+    def validate_runtime_and_image(self) -> AgentConfig:
+        """Validate that image is provided when using Docker runtime."""
+        if self.runtime == "docker" and not self.image:
+            from remote_code_assistant.config.paths import get_default_agent_image
+
+            # Set default image if runtime is docker but none specified
+            self.image = get_default_agent_image(self.name)
+        return self
+
+
 class Settings(_Section):
     server: ServerSettings = Field(default_factory=ServerSettings)
     client: ClientSettings = Field(default_factory=ClientSettings)
@@ -135,6 +196,7 @@ class Settings(_Section):
     prompts: dict[str, str] = Field(default_factory=dict)
     # ``[projects.<name>]``: the server's repositories (``path``) and/or the client's clones (``local_path``).
     projects: dict[str, ProjectSettings] = Field(default_factory=dict)
+    agents: list[AgentConfig] = Field(default_factory=list)
     # Set by the loader; neither is part of the configuration itself.
     config_file: Path | None = Field(default=None, exclude=True)
     deprecations: list[str] = Field(default_factory=list, exclude=True)
@@ -156,9 +218,50 @@ class Settings(_Section):
     def _parallel_jobs_need_isolation(self) -> Settings:
         if self.execution.max_concurrent_jobs > 1 and self.copilot.runtime != "docker":
             raise ValueError(
-                "execution.max_concurrent_jobs above 1 requires copilot.runtime = \"docker\": "
+                'execution.max_concurrent_jobs above 1 requires copilot.runtime = "docker": '
                 "the host runtime edits the repositories in place and is not isolated"
             )
+        return self
+
+    @model_validator(mode="after")
+    def migrate_legacy_copilot(self) -> Settings:
+        """Convert an explicitly configured legacy [copilot] section to an agent entry."""
+        if "copilot" not in self.model_fields_set:
+            return self
+
+        warnings.warn(
+            "Legacy [copilot] section is deprecated. Migrate to [[agents.*]] sections. "
+            "Support removed in 3.5+",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        legacy_agent = AgentConfig(
+            name="copilot",
+            enabled=self.copilot.enabled,
+            runtime=self.copilot.runtime,
+            timeout=self.copilot.timeout,
+            max_timeout=self.copilot.max_timeout,
+            allowed_tools=self.copilot.allowed_tools or "all",
+            image=self.copilot.image,
+        )
+        existing = next((agent for agent in self.agents if agent.name.lower() == "copilot"), None)
+        if existing is not None:
+            if existing.enabled and legacy_agent.enabled:
+                raise ValueError("Duplicate enabled agent: copilot")
+        else:
+            self.agents.append(legacy_agent)
+        return self
+
+    @model_validator(mode="after")
+    def validate_unique_agent_names(self) -> Settings:
+        """Ensure enabled agents have unique names."""
+        enabled_names: set[str] = set()
+        for agent in self.agents:
+            name = agent.name.lower()
+            if agent.enabled and name in enabled_names:
+                raise ValueError(f"Duplicate enabled agent: {agent.name}")
+            if agent.enabled:
+                enabled_names.add(name)
         return self
 
     @property
