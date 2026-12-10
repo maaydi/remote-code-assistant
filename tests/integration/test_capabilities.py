@@ -63,7 +63,8 @@ def test_capabilities_when_the_agent_is_disabled(repo):
     assert body["version"] == __version__ and body["api_version"] == "v1"
     assert body["project"] == repo.name and body["default_agent"] == "copilot"
     assert body["tls"] is False
-    assert body["limits"] == {"timeout": 1800, "max_timeout": 3600, "max_output_bytes": 2 * 1024 * 1024, "max_jobs": 1000}
+    assert body["limits"] == {"timeout": 1800, "max_timeout": 3600, "max_output_bytes": 2 * 1024 * 1024, "max_jobs": 1000,
+                              "max_concurrent_jobs": 1}
     assert datetime.fromisoformat(body["started_at"]).tzinfo is not None
     [agent] = body["agents"]
     assert agent["name"] == "copilot" and agent["enabled"] is False and agent["available"] is False
@@ -76,7 +77,9 @@ def test_capabilities_report_the_configured_limits_and_tls(repo):
     with TestClient(create_app(make_service(repo), TOKEN, copilot=settings, tls=True)) as api:
         body = capabilities(api)
     assert body["tls"] is True
-    assert body["limits"] == {"timeout": 60, "max_timeout": 120, "max_output_bytes": 4096, "max_jobs": 7}
+    assert body["limits"] == {
+        "timeout": 60, "max_timeout": 120, "max_output_bytes": 4096, "max_jobs": 7, "max_concurrent_jobs": 1,
+    }
 
 
 def test_capabilities_for_an_available_agent(repo):

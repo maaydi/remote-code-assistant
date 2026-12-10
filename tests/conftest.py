@@ -86,22 +86,27 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.fixture
-def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
-    """Producer and consumer clones sharing the same initial commit."""
-    origin = init_repo(tmp_path / "origin" / "my-app")
+def make_repo_pair(tmp_path: Path, name: str = "my-app") -> tuple[Path, Path]:
+    """A server clone and a local clone of ``name``, sharing the same initial commit."""
+    origin = init_repo(tmp_path / "origin" / name)
     for rel, content in INITIAL_FILES.items():
         write(origin, rel, content)
     commit_all(origin, "initial")
-    producer = tmp_path / "producer" / "my-app"
-    consumer = tmp_path / "consumer" / "my-app"
+    producer = tmp_path / "producer" / name
+    consumer = tmp_path / "consumer" / name
     for target in (producer, consumer):
-        target.parent.mkdir(parents=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         git(target.parent, "clone", "-q", "-c", "core.autocrlf=false", str(origin), target.name)
         git(target, "config", "core.autocrlf", "false")
         git(target, "config", "user.email", "test@example.com")
         git(target, "config", "user.name", "Test")
     return producer, consumer
+
+
+@pytest.fixture
+def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
+    """Producer and consumer clones sharing the same initial commit."""
+    return make_repo_pair(tmp_path)
 
 
 class FakeAgent(CodingAgent):

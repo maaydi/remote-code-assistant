@@ -599,8 +599,8 @@ def test_doctor_json_on_a_healthy_setup_exits_0(repo_pair):
     document = json.loads(result.stdout)
     assert document["ok"] is True
     assert {check["id"]: check["status"] for check in document["checks"]} == {
-        "server": "ok", "token": "ok", "tls": "ok", "version": "ok", "local_repo": "ok", "git": "ok",
-        "agent": "ok", "remote_tree": "ok",
+        "server": "ok", "token": "ok", "project": "ok", "tls": "ok", "version": "ok", "local_repo": "ok",
+        "git": "ok", "agent": "ok", "remote_tree": "ok",
     }
     assert document["server"]["url"] == url and document["server"]["version"] == __version__
 

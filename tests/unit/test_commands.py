@@ -468,12 +468,15 @@ def test_projects_lists_the_server_projects(session, repo, capsys):
         run_line(session, "/projects extra")
 
 
-@pytest.mark.parametrize("projects", [[], ["first", "second"]])
-def test_connection_rejects_servers_without_exactly_one_project(context, monkeypatch, projects):
+@pytest.mark.parametrize("projects, message", [
+    ([], "exposes no project"),
+    (["first", "second"], r"exposes 2 projects \(first, second\).*--use NAME"),
+])
+def test_connection_refuses_to_guess_the_project(context, monkeypatch, projects, message):
     monkeypatch.setattr("remote_code_assistant.client.shell.HttpClient", lambda *args, **kwargs: context.connection)
     monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=projects))
     settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
-    with pytest.raises(ConfigurationError, match="exactly one project"):
+    with pytest.raises(ConfigurationError, match=message):
         with open_context(settings):
             pytest.fail("invalid project discovery must not open a session")
     assert context.project is None
@@ -581,11 +584,11 @@ def test_doctor_prints_each_check_with_its_fix_and_a_summary(session, capsys):
     out = capsys.readouterr().out
     ok, warn = output.status_mark("ok"), output.status_mark("warn")
     for title in ("Server reachable", "Token accepted", "Transport security", "Versions compatible",
-                  "Local Git working tree", "Local Git", "Agent", "Remote working tree"):
+                  "Project selected", "Local Git working tree", "Local Git", "Agent", "Remote working tree"):
         assert title in out
     assert f"  {ok} Server reachable" in out and f"  {warn} Transport security" in out
     assert out.count("Fix:") == 2
-    assert f"6 ok{output.separator()}2 warning(s)" in out
+    assert f"7 ok{output.separator()}2 warning(s)" in out
     assert "Server started 2" in out and "job history is cleared when it restarts" in out
 
 
@@ -594,7 +597,7 @@ def test_doctor_json_writes_only_the_document_to_stdout(session, capsys):
     captured = capsys.readouterr()
     document = json.loads(captured.out)
     assert document["ok"] is True and document["server"]["url"] == "http://testserver"
-    assert [check["id"] for check in document["checks"]][:3] == ["server", "token", "tls"]
+    assert [check["id"] for check in document["checks"]][:4] == ["server", "token", "project", "tls"]
     assert captured.err == ""
 
 

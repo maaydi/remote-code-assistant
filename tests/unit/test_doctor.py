@@ -10,7 +10,7 @@ from remote_code_assistant import __version__
 from remote_code_assistant.client.doctor import DoctorReport, run_checks
 from remote_code_assistant.client.http import HttpClient
 
-ORDER = ["server", "token", "tls", "version", "local_repo", "git", "agent", "remote_tree"]
+ORDER = ["server", "token", "project", "tls", "version", "local_repo", "git", "agent", "remote_tree"]
 MAJOR, MINOR = (int(part) for part in __version__.split(".")[:2])
 HEALTH = {"status": "ok", "service": "remote-code-assistant-server", "version": __version__, "api_version": "v1"}
 AGENT = {
@@ -101,7 +101,7 @@ def test_a_healthy_setup_passes_every_check_in_order(repo):
 def test_doctor_asks_the_server_to_recheck_its_agents(repo):
     server = Server()
     diagnose(server, repo)
-    assert ("/api/v1/capabilities", {"refresh": "true"}) in server.requests
+    assert ("/api/v1/capabilities", {"refresh": "true", "project": "my-app"}) in server.requests
 
 
 def test_the_report_is_json_with_a_stable_shape(repo):
