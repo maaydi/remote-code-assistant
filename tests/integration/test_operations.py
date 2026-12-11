@@ -1,7 +1,9 @@
 """R4 (3.3): durable jobs, audit log, scoped tokens, rate limiting, notifications."""
 
+import hashlib
 import json
 import time
+from datetime import UTC, datetime
 
 import pytest
 from conftest import TOKEN, FakeAgent, make_service
@@ -223,6 +225,23 @@ def test_jobs_logs_and_idempotency_survive_a_restart(repo, tmp_path):
         reborn.create(AgentRequest(**request(repo, prompt="another")))
     with pytest.raises(LookupError, match="restart"):
         reborn.changes(finished.id)
+
+
+def test_copilot_idempotency_from_34_replays_after_upgrade(repo, tmp_path):
+    body = AgentRequest(**request(repo))
+    legacy_digest = hashlib.sha256(body.model_dump_json(exclude={"agent"}).encode("utf-8")).hexdigest()
+    store = make_store(tmp_path)
+    old_job = JobResponse(
+        id="a" * 32, project=repo.name, status="completed", created_at=datetime.now(UTC),
+    )
+    store.save(StoredJob(old_job, body.idempotency_key, legacy_digest))
+    agent = FakeAgent(repo)
+    manager = JobManager(make_service(repo), agent, CopilotSettings(enabled=True), "REDACTED", store=store)
+    try:
+        assert manager.create(body).id == old_job.id
+        assert agent.calls == 0
+    finally:
+        manager.shutdown()
 
 
 def test_nothing_secret_is_persisted(repo, tmp_path):

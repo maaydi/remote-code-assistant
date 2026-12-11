@@ -252,6 +252,23 @@ def test_missing_host_executable_fails_explicitly(repo, monkeypatch):
         HostRuntime(repo, CopilotSettings(runtime="host")).inspect()
 
 
+def test_host_runtime_passes_provider_specific_token_without_copilot_credentials(repo, monkeypatch):
+    monkeypatch.delenv("COPILOT_GITHUB_TOKEN", raising=False)
+    runtime = create_runtime(repo, CopilotSettings(runtime="host"), token_env="CLAUDE_TOKEN")
+    runtime.executable = sys.executable
+    process = runtime.start(
+        "b" * 32,
+        ["-c", "import os; print(os.environ['CLAUDE_TOKEN']); print('COPILOT_GITHUB_TOKEN' in os.environ)"],
+        "provider-secret", threading.Event(),
+    )
+    try:
+        output, _ = process.communicate(timeout=10)
+        assert process.returncode == 0
+        assert output.splitlines() == [b"provider-secret", b"False"]
+    finally:
+        runtime.finish("b" * 32)
+
+
 def test_host_cancellation_stops_child_processes(repo):
     runtime = HostRuntime(repo, CopilotSettings(runtime="host"))
     runtime.executable = sys.executable

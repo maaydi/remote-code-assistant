@@ -108,19 +108,21 @@ def test_commit_uses_requested_author_identity(repo):
 
 
 def test_commit_is_rejected_while_copilot_job_is_running(repo):
+    from conftest import FakeAgent
+
     from remote_code_assistant.config import CopilotSettings
     from remote_code_assistant.models import AgentRequest, JobResponse
     from remote_code_assistant.server.jobs import JobManager, _Job
 
     write(repo, "a.txt", "fetched")
     service = make_service(repo)
-    jobs = JobManager(service, None, CopilotSettings(enabled=True), None)
+    jobs = JobManager(service, FakeAgent(repo), CopilotSettings(enabled=True), None)
     request = AgentRequest(project=repo.name, prompt="task", idempotency_key="key")
     jobs.jobs["running"] = _Job(request, JobResponse(id="running", project=repo.name, status="running"))
     with TestClient(create_app(service, TOKEN, jobs=jobs)) as api:
         response = api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo))
         assert response.status_code == 409
-        assert "Copilot job is running" in response.json()["detail"]
+        assert "agent job is running" in response.json()["detail"]
         jobs.jobs["running"].response.status = "completed"
         assert api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo)).status_code == 200
 

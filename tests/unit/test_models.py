@@ -167,5 +167,63 @@ def test_agent_names_must_be_lowercase():
 
 
 def test_agent_timeout_cannot_exceed_max_timeout():
-    with pytest.raises(ValidationError, match="3600"):
+    with pytest.raises(ValidationError, match="cannot exceed"):
         AgentConfig(name="claude", timeout=4000, max_timeout=3600)
+
+
+@pytest.mark.parametrize("table", [
+    {"claude": {"name": "copilot"}},
+    {"claude": "not a table"},
+])
+def test_agent_tables_reject_conflicting_names_and_invalid_values(table):
+    with pytest.raises(ValidationError, match="table"):
+        Settings(agents=table)
+
+
+def test_agent_configuration_round_trip_preserves_execution_settings(tmp_path):
+    from remote_code_assistant.config import CopilotSettings, load_settings, write_settings
+
+    settings = Settings(agents=[
+        AgentConfig(name="copilot", runtime="docker"),
+        AgentConfig(name="claude", runtime="host", executable="claude", timeout=120, max_timeout=180),
+    ])
+    target = tmp_path / "agents.toml"
+    write_settings(target, settings)
+    again = load_settings(target, env={})
+    assert [
+        (agent.name, agent.execution_settings(again.copilot)) for agent in again.agents
+    ] == [
+        (agent.name, agent.execution_settings(settings.copilot)) for agent in settings.agents
+    ]
+    assert again.agents[0].execution_settings(CopilotSettings()).image == "rca-copilot:latest"
+    assert again.agents[1].execution_settings(CopilotSettings()).executable == "claude"
+
+
+def test_legacy_agent_timeout_above_3600_remains_supported():
+    from remote_code_assistant.config import CopilotSettings
+
+    settings = Settings(copilot=CopilotSettings(enabled=True, timeout=4000, max_timeout=5000))
+    assert settings.agents[0].timeout == 4000
+
+
+def test_writing_agents_preserves_inherited_legacy_runtime(tmp_path):
+    from remote_code_assistant.config import CopilotSettings, load_settings, write_settings
+
+    settings = Settings(
+        copilot=CopilotSettings(runtime="host"),
+        agents=[AgentConfig(name="claude", executable="claude")],
+    )
+    target = tmp_path / "inherited.toml"
+    write_settings(target, settings)
+    again = load_settings(target, env={})
+    [claude] = [agent for agent in again.agents if agent.name == "claude"]
+    assert claude.execution_settings(again.copilot).runtime == "host"
+
+
+def test_legacy_host_agent_cannot_bypass_concurrency_with_disabled_agents():
+    with pytest.raises(ValidationError, match="requires copilot.runtime"):
+        Settings(
+            copilot={"enabled": True, "runtime": "host"},
+            agents=[AgentConfig(name="gemini", enabled=False)],
+            execution={"max_concurrent_jobs": 2},
+        )

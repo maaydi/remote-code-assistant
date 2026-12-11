@@ -1,5 +1,6 @@
 """GET /api/v1/capabilities, the generic agent route and the checkpoint route (WS4, G11, G12)."""
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,7 +11,12 @@ from fastapi.testclient import TestClient
 from remote_code_assistant import __version__
 from remote_code_assistant.config import AgentConfig, CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
-from remote_code_assistant.server.agents import CodingAgent, CopilotAgent
+from remote_code_assistant.server.agents import (
+    AgentRegistry,
+    AgentStatus,
+    CodingAgent,
+    CopilotAgent,
+)
 from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.capabilities import CapabilityService, _short_version
 from remote_code_assistant.server.jobs import JobManager
@@ -36,6 +42,60 @@ class FakeRuntime:
         if self.error is not None:
             raise self.error
         return self.version, self.help_text
+
+
+class NamedAgent(FakeAgent):
+    """Modern adapter with a distinct identity and observable execution/probes."""
+
+    def __init__(self, repo, name, **kwargs):
+        super().__init__(repo, **kwargs)
+        self.provider = name
+        self.inspections = 0
+        self.cancellations = []
+        self.version = "1.0"
+
+    @property
+    def name(self):
+        return self.provider
+
+    def _probe_agent_cli(self):
+        self.inspections += 1
+        return AgentStatus(version=self.version)
+
+    def prepare_arguments(self, prompt, model, *, allow_all=False, fusion_tier=None):
+        return self.prepare(prompt, model, allow_all=allow_all, fusion_tier=fusion_tier)
+
+    def execute(self, job_id, arguments, token, stop):
+        return self.start(job_id, arguments, token, stop)
+
+    def cancel(self, job_id):
+        self.cancellations.append(job_id)
+        super().cancel(job_id)
+
+
+def multi_agent_server(repo, *, delay=0):
+    agents = {name: NamedAgent(repo, name, delay=delay) for name in ("copilot", "claude")}
+    registry = AgentRegistry()
+    for agent in agents.values():
+        registry.register(agent)
+    configs = [AgentConfig(name=name, runtime="host") for name in agents]
+    settings = {config.name: config.execution_settings(CopilotSettings()) for config in configs}
+    tokens = {"copilot": "copilot-job-secret", "claude": "claude-job-secret"}
+    manager = JobManager(
+        make_service(repo), agents["copilot"], settings["copilot"], tokens["copilot"],
+        registry=registry, agent_settings=settings, agent_tokens=tokens,
+    )
+    return create_app(make_service(repo), TOKEN, jobs=manager, agents=configs), manager, agents
+
+
+def await_job(api, job_id):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        response = api.get(f"/api/v1/jobs/{job_id}", headers=AUTH).json()
+        if response["status"] in {"completed", "failed", "cancelled", "timeout"}:
+            return response
+        time.sleep(0.05)
+    pytest.fail("job did not finish")
 
 
 def server_with(repo, runtime, *, runtime_kind="host", token="dummy-token", enabled=True):
@@ -73,19 +133,107 @@ def test_available_agents_requires_authentication(repo):
 
 
 def test_execute_accepts_enabled_non_copilot_agent(repo):
-    settings = CopilotSettings(enabled=True)
-    manager = JobManager(make_service(repo), FakeAgent(repo), settings, "dummy-token")
-    with TestClient(create_app(
-        make_service(repo), TOKEN, jobs=manager,
-        agents=[AgentConfig(name="claude", enabled=True)],
-    )) as api:
+    app, manager, agents = multi_agent_server(repo)
+    with TestClient(app) as api:
         response = api.post(
             "/api/v1/agents/claude/execute",
             headers=AUTH,
             json={"project": repo.name, "prompt": "test", "idempotency_key": "claude-test"},
         )
 
-    assert response.status_code == 202
+        assert response.status_code == 202, response.text
+        assert response.json()["agent"] == "claude"
+        assert await_job(api, response.json()["id"])["status"] == "completed"
+        logs = api.get(f"/api/v1/jobs/{response.json()['id']}/logs", headers=AUTH).text
+        assert "claude-job-secret" not in logs and "[REDACTED]" in logs
+    assert agents["claude"].calls == 1 and agents["copilot"].calls == 0
+    assert manager.list()[0].agent == "claude"
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_selected_agent_handles_cancel_and_timeout(repo, cancel):
+    app, _, agents = multi_agent_server(repo, delay=30)
+    with TestClient(app) as api:
+        created = api.post(
+            "/api/v1/agents/claude/execute", headers=AUTH,
+            json={"project": repo.name, "prompt": "test", "idempotency_key": "stop", "timeout": 1},
+        )
+        assert created.status_code == 202, created.text
+        job_id = created.json()["id"]
+        deadline = time.monotonic() + 5
+        while agents["claude"].process is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert agents["claude"].process is not None
+        if cancel:
+            api.post(f"/api/v1/jobs/{job_id}/cancel", headers=AUTH)
+        assert await_job(api, job_id)["status"] == ("cancelled" if cancel else "timeout")
+    assert job_id in agents["claude"].cancellations
+    assert agents["copilot"].cancellations == []
+
+
+def test_route_rejects_mismatched_body_and_missing_adapter(repo):
+    app, manager, _ = multi_agent_server(repo)
+    body = {"project": repo.name, "prompt": "task", "idempotency_key": "k", "agent": "copilot"}
+    with TestClient(app) as api:
+        response = api.post("/api/v1/agents/claude/execute", headers=AUTH, json=body)
+        assert response.status_code == 400 and "must match" in response.json()["detail"]
+    assert manager.list() == []
+    with TestClient(create_app(
+        make_service(repo), TOKEN, jobs=manager, agents=[AgentConfig(name="gemini")],
+    )) as api:
+        body.pop("agent")
+        response = api.post("/api/v1/agents/gemini/execute", headers=AUTH, json=body)
+        assert response.status_code == 400 and "no adapter" in response.json()["detail"]
+    assert manager.list() == []
+
+
+def test_multi_agent_capabilities_cache_and_refresh_each_adapter(repo):
+    app, _, agents = multi_agent_server(repo)
+    with TestClient(app) as api:
+        first = capabilities(api)
+        assert first["default_agent"] == "copilot"
+        assert [agent["name"] for agent in first["agents"]] == ["copilot", "claude"]
+        assert all(agent["available"] for agent in first["agents"])
+        agents["claude"].version = "2.0"
+        assert capabilities(api)["agents"][1]["version"] == "1.0"
+        assert capabilities(api, refresh="true")["agents"][1]["version"] == "2.0"
+    assert all(agent.inspections == 2 for agent in agents.values())
+
+
+def test_agent_selection_preserves_project_lock_idempotency_and_provider_limits(repo):
+    app, manager, agents = multi_agent_server(repo, delay=1)
+    manager.agent_settings["claude"].max_timeout = 2
+    manager.agent_settings["claude"].max_output_bytes = 8
+    with TestClient(app) as api:
+        body = {"project": repo.name, "prompt": "task", "idempotency_key": "shared"}
+        invalid = api.post("/api/v1/agents/claude/execute", headers=AUTH, json={**body, "timeout": 3})
+        assert invalid.status_code == 400 and "timeout exceeds" in invalid.json()["detail"]
+        first = api.post("/api/v1/agents/claude/execute", headers=AUTH, json=body)
+        assert first.status_code == 202, first.text
+        job_id = first.json()["id"]
+        replay = api.post("/api/v1/agents/claude/execute", headers=AUTH, json=body)
+        assert replay.status_code == 202 and replay.json()["id"] == job_id
+        mismatch = api.post("/api/v1/agents/copilot/execute", headers=AUTH, json=body)
+        assert mismatch.status_code == 409 and "idempotency key" in mismatch.json()["detail"]
+        blocked = api.post(
+            "/api/v1/agents/copilot/execute", headers=AUTH, json={**body, "idempotency_key": "other"},
+        )
+        assert blocked.status_code == 409 and "already running for this project" in blocked.json()["detail"]
+        assert await_job(api, job_id)["status"] == "completed"
+        logs = "".join(api.get(f"/api/v1/jobs/{job_id}/logs", headers=AUTH).json()["lines"])
+        assert logs == "Agent ve\n[output truncated by server]\n"
+    assert agents["claude"].calls == 1 and agents["copilot"].calls == 0
+
+
+def test_capabilities_report_disabled_and_unregistered_providers_without_probing(repo):
+    configs = [AgentConfig(name="claude"), AgentConfig(name="gemini", enabled=False)]
+    with TestClient(create_app(make_service(repo), TOKEN, agents=configs)) as api:
+        response = capabilities(api)
+    assert response["default_agent"] == "claude"
+    by_name = {agent["name"]: agent for agent in response["agents"]}
+    assert by_name["claude"]["enabled"] and not by_name["claude"]["available"]
+    assert "no adapter" in by_name["claude"]["reason"]
+    assert not by_name["gemini"]["enabled"] and not by_name["gemini"]["available"]
 
 
 def test_execute_rejects_disabled_agent_with_conflict(repo):
@@ -253,6 +401,85 @@ def test_the_cache_expires():
     now[0] = 31
     service.copilot()
     assert runtime.inspections == 2
+
+
+# ------------------------------------------------------------- R6 Phase 3 contract
+def test_agent_status_supports_available_and_missing_flags():
+    available = AgentStatus(version="1.2.3")
+    unavailable = AgentStatus(missing_flags=["--stream"], reason="missing option")
+
+    assert available.is_available() is True
+    assert bool(available) is True
+    assert unavailable.is_available() is False
+    assert bool(unavailable) is False
+
+
+def test_agent_registry_registers_and_checks_modern_adapters():
+    class ModernAgent(CodingAgent):
+        @property
+        def name(self):
+            return "modern"
+
+        def _probe_agent_cli(self):
+            return AgentStatus(version="modern-1")
+
+        def prepare_arguments(self, prompt, model, *, allow_all=False, fusion_tier=None):
+            return "modern-1", [prompt]
+
+        def execute(self, job_id, arguments, token, stop):
+            raise AssertionError("not executed")
+
+        def cancel(self, job_id):
+            pass
+
+        def finish(self, job_id):
+            return []
+
+    registry = AgentRegistry()
+    assert registry.register(ModernAgent()) == "modern"
+    assert registry.get("modern") is not None
+    assert registry.list_agents() == ["modern"]
+    assert registry.is_available("modern") is True
+
+
+def test_copilot_adopts_modern_availability_contract_and_caches_it():
+    runtime = FakeRuntime()
+    agent = CopilotAgent(runtime, CopilotSettings(enabled=True, runtime="host"))
+
+    first = agent.is_available()
+    second = agent.is_available()
+
+    assert first is second
+    assert first.available is True
+    assert first.missing_flags == []
+    assert runtime.inspections == 1
+
+
+def test_configured_all_tools_uses_allow_all_and_checks_the_right_flag():
+    runtime = FakeRuntime(help_text=ALL_FLAGS.replace("--allow-tool", "--allow-all"))
+    agent = CopilotAgent(runtime, CopilotSettings(allowed_tools="all"))
+    assert agent.is_available().available
+    _, arguments = agent.prepare_arguments("task", None)
+    assert "--allow-all" in arguments
+    assert not any(argument.startswith("--allow-tool") for argument in arguments)
+    runtime.help_text = ALL_FLAGS
+    with pytest.raises(ConfigurationError, match="--allow-all"):
+        agent.prepare_arguments("task", None)
+
+
+def test_registry_rejects_duplicates_and_does_not_hide_probe_failures(repo):
+    registry = AgentRegistry()
+    agent = NamedAgent(repo, "claude")
+    registry.register(agent)
+    with pytest.raises(ConfigurationError, match="already registered"):
+        registry.register(agent)
+    assert registry.get("unknown") is None and not registry.is_available("unknown")
+    def broken_probe():
+        raise RuntimeError("probe failed")
+
+    agent._probe_agent_cli = broken_probe
+    with pytest.raises(RuntimeError, match="probe failed"):
+        registry.is_available("claude")
 
 
 # ------------------------------------------------------------- generic agent route
