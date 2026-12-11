@@ -20,15 +20,8 @@ DEFAULT_REGISTRY_IMAGE = "ghcr.io/rca-agents"
 
 
 def get_default_agent_image(name: str) -> str:
-    """Return the default Docker image for an agent by name.
-
-    Args:
-        name: The agent name (e.g., "copilot", "gitingest-crawler").
-
-    Returns:
-        Full image reference like "ghcr.io/rca-agents/copilot".
-    """
-    return f"{DEFAULT_REGISTRY_IMAGE}/{name}"
+    """Keep the built-in Copilot image; other providers supply or build their own images."""
+    return "rca-copilot:latest" if name == "copilot" else f"{DEFAULT_REGISTRY_IMAGE}/{name}:latest"
 
 
 def user_config_path() -> Path:

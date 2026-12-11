@@ -52,8 +52,23 @@ others. Rotating keeps the projects. `rca token list` shows them.
 
 List repositories as `[projects.<name>] path = "..."` entries (see the README, *Several projects on one server*).
 Each project has its own job lock; `[execution] max_concurrent_jobs` (default 1) bounds jobs running at once across
-projects and may exceed 1 only with `copilot.runtime = "docker"`. A job refused because the limit is used up
+projects and may exceed 1 only when all enabled agents use the Docker runtime. A job refused because the limit is used up
 answers 409. `/info` shows the limit as `N jobs at once`.
+
+## Several agents
+
+Configure `[agents.<name>]` entries as described in [agents.md](agents.md#configuring-agents-r6-35).
+Copilot is the built-in adapter; additional providers require registered factories before startup.
+Every project gets its own adapters and runtimes. Jobs of different providers share that project's history,
+idempotency keys and single-job lock, plus the server-wide concurrency limit. Changing providers does not
+bypass a running job or repository operation.
+
+Set `COPILOT_GITHUB_TOKEN` for Docker Copilot; other registered providers receive `<PROVIDER>_TOKEN`.
+Each provider must implement its own authentication/CLI behavior. Disabled entries are not initialized.
+The configured agent listing requires `read` scope and project access and never runs a CLI.
+Capabilities probe enabled adapters only and cache each result for 30 seconds; refresh after fixing a CLI.
+Server configuration and TLS files must remain outside **every** served project whenever execution is enabled.
+Prefer isolated containers or separate VMs/accounts; host execution exposes the server account's resources.
 
 ## Audit log
 

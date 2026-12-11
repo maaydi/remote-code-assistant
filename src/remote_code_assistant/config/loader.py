@@ -78,7 +78,9 @@ def load_settings(
     layers = [legacy.read_env(env, field_names, notes), _read_env(env), overrides or {}]
     for layer in layers:
         for section, values in layer.items():
-            data.setdefault(section, {}).update({k: v for k, v in values.items() if v is not None})
+            filtered = {k: v for k, v in values.items() if v is not None}
+            if filtered:
+                data.setdefault(section, {}).update(filtered)
     try:
         settings = Settings.model_validate(data)
     except ValidationError as exc:
@@ -157,6 +159,13 @@ def write_settings(path: Path, settings: Settings) -> None:
             os.chmod(path, 0o600)
         with open(path, "w", encoding="utf-8", opener=_private_file) as stream:
             data = settings.model_dump(mode="json")
+            data["agents"] = [
+                {"name": agent.name, **agent.execution_settings(settings.copilot).model_dump(mode="json")}
+                for agent in settings.agents
+            ]
+            data.pop("copilot")
+            if not data["agents"] and settings.copilot.enabled:
+                data["copilot"] = settings.copilot.model_dump(mode="json")
             data["security"]["token"] = settings.token
             stream.write(render_toml(data))
     except OSError as exc:

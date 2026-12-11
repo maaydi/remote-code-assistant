@@ -68,6 +68,7 @@ def create_app(
         runtime.name: CapabilityService(
             root=runtime.root, name=runtime.name, version=__version__, started_at=started_at, tls=tls,
             jobs=runtime.jobs, settings=runtime.settings,
+            agents=runtime.agent_configs,
         )
         for runtime in registry
     }
@@ -134,7 +135,7 @@ def create_app(
 
     def manager(runtime: ProjectRuntime) -> JobManager:
         if runtime.jobs is None:
-            raise HTTPException(status_code=503, detail="Copilot execution is disabled on the server")
+            raise HTTPException(status_code=503, detail="Agent execution is disabled on the server")
         return runtime.jobs
 
     # Routes that carry the project in their body choose it themselves; every other route names it in the
@@ -170,6 +171,9 @@ def create_app(
                 raise HTTPException(status_code=503, detail="Copilot execution is disabled on the server")
         else:
             raise HTTPException(status_code=404, detail=f"unknown agent: {agent}")
+        if "agent" in body.model_fields_set and body.agent != agent:
+            raise HTTPException(status_code=400, detail="body agent must match the agent in the URL")
+        body = body.model_copy(update={"agent": agent})
         try:
             return manager(runtime).create(body)
         except LookupError as exc:

@@ -148,7 +148,7 @@ class HttpClient:
 
     def start_job(self, agent: str, request: AgentRequest) -> JobResponse:
         # Older servers forbid unknown fields, so omit unused options.
-        excluded = set()
+        excluded = {"agent"}  # The path selects the agent; older servers forbid this body field.
         if not request.allow_all:
             excluded.add("allow_all")
         if request.fusion_tier is None:

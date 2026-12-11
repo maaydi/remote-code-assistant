@@ -11,7 +11,7 @@ import typer
 from remote_code_assistant.cli.common import handle_errors, report_deprecations, warn
 from remote_code_assistant.config import load_settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
-from remote_code_assistant.server.agents import CopilotAgent
+from remote_code_assistant.server.agents import AgentRegistry, create_agent_instance
 from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.jobs import JobManager, JobSlots
 from remote_code_assistant.server.projects import ProjectRegistry, ProjectRuntime
@@ -54,34 +54,49 @@ def server(
 
     def app_factory(services, secret, *, max_request_bytes, tls, ops):
         """``services`` maps each project's name to its snapshot service."""
-        copilot_token = None
         slots = JobSlots(settings.execution.max_concurrent_jobs)
-        if settings.copilot.enabled:
-            copilot_token = os.environ.get("COPILOT_GITHUB_TOKEN")
-            if settings.copilot.runtime == "host":
+        configs = [config for config in settings.agents if config.enabled]
+        agent_settings = {config.name: config.execution_settings(settings.copilot) for config in configs}
+        agent_tokens = {}
+        for name, execution in agent_settings.items():
+            variable = "COPILOT_GITHUB_TOKEN" if name == "copilot" else f"{name.upper()}_TOKEN"
+            agent_tokens[name] = os.environ.get(variable)
+            if execution.runtime == "host":
                 warn(
-                    "Copilot host execution has no isolation: the agent can access the "
+                    f"{name} host execution has no isolation: the agent can access the "
                     "server account's files, credentials, Git metadata, and network."
                 )
-                copilot_token = copilot_token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-        runtimes = []
-        for name, service in services.items():
-            jobs = None
-            if settings.copilot.enabled:
+                if name == "copilot":
+                    agent_tokens[name] = agent_tokens[name] or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if configs:
+            for service in services.values():
                 for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
                     if path and path.expanduser().resolve().is_relative_to(service.root.resolve()):
                         raise ConfigurationError(
-                            "server configuration and TLS files must be outside the Copilot project"
+                            "server configuration and TLS files must be outside the served projects"
                         )
-                runtime = create_runtime(
-                    service.root, settings.copilot,
-                    forbidden_secrets=tuple(value for value in (secret, copilot_token) if value),
-                )
+        runtimes = []
+        for name, service in services.items():
+            jobs = None
+            if configs:
+                registry = AgentRegistry()
+                for config in configs:
+                    execution = agent_settings[config.name]
+                    runtime = create_runtime(
+                        service.root, execution,
+                        forbidden_secrets=tuple(value for value in (secret, *agent_tokens.values()) if value),
+                        token_env="COPILOT_GITHUB_TOKEN" if config.name == "copilot" else f"{config.name.upper()}_TOKEN",
+                    )
+                    registry.register(create_agent_instance(config, runtime, execution), name=config.name)
+                default = "copilot" if "copilot" in agent_settings else configs[0].name
+                agent = registry.get(default)
+                assert agent is not None
                 jobs = JobManager(
-                    service, CopilotAgent(runtime, settings.copilot), settings.copilot, copilot_token,
+                    service, agent, agent_settings[default], agent_tokens[default],
                     store=ops.stores.get(name), notifier=ops.notifiers.get(name), name=name, slots=slots,
+                    registry=registry, agent_settings=agent_settings, agent_tokens=agent_tokens,
                 )
-            runtimes.append(ProjectRuntime(name, service, jobs, settings.copilot))
+            runtimes.append(ProjectRuntime(name, service, jobs, settings.copilot, tuple(settings.agents)))
         return create_app(
             ProjectRegistry(runtimes), secret, max_request_bytes=max_request_bytes, tls=tls,
             tokens=ops.tokens, audit=ops.audit, rate_limit_per_minute=ops.rate_limit_per_minute,

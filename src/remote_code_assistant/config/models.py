@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
-from remote_code_assistant.config.paths import DEFAULT_REGISTRY_IMAGE
+from remote_code_assistant.config.paths import DEFAULT_REGISTRY_IMAGE, get_default_agent_image
 from remote_code_assistant.config.prompts import validate_templates
 
 MiB = 1024 * 1024
@@ -126,7 +126,7 @@ class CopilotSettings(_Section):
         return self
 
 
-class AgentConfig(BaseModel):
+class AgentConfig(_Section):
     """Configuration for one agent instance."""
 
     name: str = Field(
@@ -136,7 +136,7 @@ class AgentConfig(BaseModel):
         description="Unique agent identifier (lowercase recommended)",
     )
 
-    enabled: bool = Field(True, description="Whether this agent is available on the server")
+    enabled: bool = Field(default=True, description="Whether this agent is available on the server")
 
     runtime: Literal["docker", "host"] | None = Field(
         default=None,
@@ -146,7 +146,7 @@ class AgentConfig(BaseModel):
         ),
     )
 
-    timeout: int = Field(1800, gt=0, le=3600, description="Timeout in seconds (default 1800, max 3600)")
+    timeout: int = Field(default=1800, gt=0, description="Timeout in seconds (default 1800)")
 
     max_timeout: int = Field(default=3600, gt=0, description="Hard maximum for any agent")
 
@@ -160,13 +160,26 @@ class AgentConfig(BaseModel):
         default=None,
         description=("Docker image name if runtime='docker'. If omitted, uses registry default."),
     )
+    executable: str = Field(default="copilot", min_length=1)
+    max_output_bytes: int = Field(default=2 * MiB, gt=0)
+    max_workspace_bytes: int = Field(default=1024 * MiB, gt=0)
+    max_file_bytes: int = Field(default=100 * MiB, gt=0)
+    max_jobs: int = Field(default=1000, gt=0)
 
     @field_validator("name")
     @classmethod
     def _lowercase_name(cls, value: str) -> str:
         if value != value.lower():
             raise ValueError("Agent name must be lowercase")
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", value):
+            raise ValueError("Agent name must use lowercase letters, digits, '_' or '-', starting with a letter")
         return value
+
+    def execution_settings(self, defaults: CopilotSettings) -> CopilotSettings:
+        data = self.model_dump(exclude={"name"})
+        data["runtime"] = self.runtime or defaults.runtime
+        data["image"] = self.image or (defaults.image if self.name == "copilot" else get_default_agent_image(self.name))
+        return CopilotSettings.model_validate(data)
 
     @model_validator(mode="after")
     def validate_timeout(self) -> AgentConfig:
@@ -178,9 +191,6 @@ class AgentConfig(BaseModel):
     def validate_runtime_and_image(self) -> AgentConfig:
         """Validate that image is provided when using Docker runtime."""
         if self.runtime == "docker" and not self.image:
-            from remote_code_assistant.config.paths import get_default_agent_image
-
-            # Set default image if runtime is docker but none specified
             self.image = get_default_agent_image(self.name)
         return self
 
@@ -216,7 +226,10 @@ class Settings(_Section):
 
     @model_validator(mode="after")
     def _parallel_jobs_need_isolation(self) -> Settings:
-        if self.execution.max_concurrent_jobs > 1 and self.copilot.runtime != "docker":
+        if self.execution.max_concurrent_jobs > 1 and (
+            any(agent.enabled and (agent.runtime or self.copilot.runtime) != "docker" for agent in self.agents)
+            or ((self.copilot.enabled or not self.agents) and self.copilot.runtime != "docker")
+        ):
             raise ValueError(
                 'execution.max_concurrent_jobs above 1 requires copilot.runtime = "docker": '
                 "the host runtime edits the repositories in place and is not isolated"
@@ -230,8 +243,7 @@ class Settings(_Section):
             return self
 
         warnings.warn(
-            "Legacy [copilot] section is deprecated. Migrate to [[agents.*]] sections. "
-            "Support removed in 3.5+",
+            "Legacy [copilot] section is deprecated. Migrate to [agents.copilot]; compatibility is retained in 3.x.",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -243,10 +255,15 @@ class Settings(_Section):
             max_timeout=self.copilot.max_timeout,
             allowed_tools=self.copilot.allowed_tools or "all",
             image=self.copilot.image,
+            executable=self.copilot.executable,
+            max_output_bytes=self.copilot.max_output_bytes,
+            max_workspace_bytes=self.copilot.max_workspace_bytes,
+            max_file_bytes=self.copilot.max_file_bytes,
+            max_jobs=self.copilot.max_jobs,
         )
         existing = next((agent for agent in self.agents if agent.name.lower() == "copilot"), None)
         if existing is not None:
-            if existing.enabled and legacy_agent.enabled:
+            if existing.enabled and legacy_agent.enabled and existing != legacy_agent:
                 raise ValueError("Duplicate enabled agent: copilot")
         else:
             self.agents.append(legacy_agent)
@@ -263,6 +280,20 @@ class Settings(_Section):
             if agent.enabled:
                 enabled_names.add(name)
         return self
+
+    @field_validator("agents", mode="before")
+    @classmethod
+    def _agent_tables(cls, value):
+        if isinstance(value, dict):
+            tables = []
+            for name, config in value.items():
+                if not isinstance(config, dict):
+                    raise ValueError(f"[agents.{name}] must be a configuration table")
+                if "name" in config and config["name"] != name:
+                    raise ValueError(f"[agents.{name}] name must match its table key")
+                tables.append({**config, "name": name})
+            return tables
+        return value
 
     @property
     def token(self) -> str | None:

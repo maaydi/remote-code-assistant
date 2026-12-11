@@ -96,13 +96,17 @@ def build_operations(
     state = resolve_state_dir(settings, specs)
     audit = AuditLog(state / "audit.jsonl") if state and server.audit_log else None
     stores: dict[str, JobStore] = {}
+    max_jobs = max(
+        (agent.max_jobs for agent in settings.agents if agent.enabled),
+        default=settings.copilot.max_jobs,
+    )
     if state and server.persist:
         for spec in specs:
             directory = _project_state_dir(settings, spec, state, single=len(specs) == 1)
             for other in specs:
                 _outside(directory, other.root, "the state directory")
             stores[spec.name] = JobStore(
-                directory, retention_days=server.retention_days, max_jobs=settings.copilot.max_jobs,
+                directory, retention_days=server.retention_days, max_jobs=max_jobs,
             )
     notifiers = {spec.name: Notifier(settings.notifications, spec.name) for spec in specs}
     return Operations(

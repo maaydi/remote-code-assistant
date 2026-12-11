@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 import subprocess
 import threading
+import warnings
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
-from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.config import AgentConfig, CopilotSettings
 from remote_code_assistant.domain.enums import FusionTier
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.runtime import ExecutionRuntime
@@ -16,18 +18,29 @@ from remote_code_assistant.server.runtime import ExecutionRuntime
 
 @dataclass(frozen=True)
 class AgentStatus:
-    """Result of :meth:`CodingAgent.check`: can the installed agent run jobs, and if not, why."""
+    """Result of :meth:`CodingAgent.is_available`: can the installed agent run jobs, and if not, why."""
 
     version: str | None = None
-    missing_flags: tuple[str, ...] = ()
+    missing_flags: list[str] = field(default_factory=list)
     reason: str | None = None
 
     @property
     def available(self) -> bool:
         return self.reason is None and not self.missing_flags
 
+    def is_available(self) -> bool:
+        return self.available
+
+    def __bool__(self) -> bool:
+        return self.available
+
 
 class CodingAgent(ABC):
+    """Provider adapter contract for running and inspecting coding agents."""
+
+    def __init__(self) -> None:
+        self._is_available_cache: AgentStatus | None = None
+
     @property
     def requires_token(self) -> bool:
         return True
@@ -37,28 +50,103 @@ class CodingAgent(ABC):
         """``docker`` or ``host`` for agents that run through a runtime, else ``None``."""
         return None
 
+    @property
+    def name(self) -> str | None:
+        """Stable provider name used by registries. Subclasses should override this."""
+        return None
+
+    def is_available(self) -> AgentStatus:
+        """Check availability without running a prompt. Results are cached per adapter."""
+        if getattr(self, "_is_available_cache", None) is None:
+            # Preserve legacy subclasses that implemented only check()/prepare()/start().
+            if type(self)._probe_agent_cli is CodingAgent._probe_agent_cli:
+                if type(self).check is not CodingAgent.check:
+                    self._is_available_cache = type(self).check(self)
+                    return self._is_available_cache
+                if type(self).prepare is not CodingAgent.prepare:
+                    warnings.warn(
+                        "Implement is_available(); legacy availability uses prepare()",
+                        DeprecationWarning,
+                        stacklevel=2,
+                    )
+                    try:
+                        version, _ = self.prepare("availability check", None)
+                    except ConfigurationError as exc:
+                        self._is_available_cache = AgentStatus(reason=str(exc))
+                    else:
+                        self._is_available_cache = AgentStatus(version=version)
+                    return self._is_available_cache
+            self._is_available_cache = self._probe_agent_cli()
+        assert self._is_available_cache is not None
+        return self._is_available_cache
+
+    def invalidate_availability_cache(self) -> None:
+        self._is_available_cache = None
+
+    def _probe_agent_cli(self) -> AgentStatus:
+        raise NotImplementedError("subclasses must implement provider-specific CLI inspection")
+
     def check(self) -> AgentStatus:
-        """Report availability without starting a job (used by ``/capabilities`` and ``/doctor``).
+        """Deprecated 3.4 compatibility alias for :meth:`is_available`."""
+        warnings.warn(
+            "CodingAgent.check() is deprecated; use is_available()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.is_available()
 
-        The default asks :meth:`prepare` with a probe prompt; adapters that can say more override it.
-        """
-        try:
-            version, _ = self.prepare("availability check", None)
-        except ConfigurationError as exc:
-            return AgentStatus(reason=str(exc))
-        return AgentStatus(version=version)
+    def prepare_arguments(
+        self,
+        prompt: str,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
+    ) -> tuple[str, list[str]]:
+        """Modern provider-specific prompt/option preparation."""
+        warnings.warn(
+            "Implement prepare_arguments(); prepare() is a legacy compatibility method",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.prepare(prompt, model, allow_all=allow_all, fusion_tier=fusion_tier)
 
-    @abstractmethod
     def prepare(
         self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
-        """Check availability and return the version and execution arguments."""
+        """Deprecated 3.4 compatibility alias for :meth:`prepare_arguments`."""
+        warnings.warn(
+            "CodingAgent.prepare() is deprecated; use prepare_arguments()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if type(self).prepare_arguments is not CodingAgent.prepare_arguments:
+            return self.prepare_arguments(prompt, model, allow_all=allow_all, fusion_tier=fusion_tier)
+        raise NotImplementedError("subclasses must implement provider-specific argument preparation")
 
-    @abstractmethod
+    def execute(
+        self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
+    ) -> subprocess.Popen[bytes]:
+        """Start a job. The default forwards to the 3.4 start() method."""
+        warnings.warn(
+            "This agent is using legacy start(); implement execute()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.start(job_id, arguments, token, stop)
+
     def start(
         self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
     ) -> subprocess.Popen[bytes]:
-        pass
+        """Deprecated 3.4 compatibility alias for :meth:`execute`."""
+        warnings.warn(
+            "CodingAgent.start() is deprecated; use execute()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if type(self).execute is not CodingAgent.execute:
+            return self.execute(job_id, arguments, token, stop)
+        raise NotImplementedError("subclasses must implement provider-specific job execution")
 
     @abstractmethod
     def cancel(self, job_id: str) -> None:
@@ -77,8 +165,13 @@ _COPILOT_FLAGS = (
 
 class CopilotAgent(CodingAgent):
     def __init__(self, runtime: ExecutionRuntime, settings: CopilotSettings) -> None:
+        super().__init__()
         self.runtime = runtime
         self.settings = settings
+
+    @property
+    def name(self) -> str:
+        return "copilot"
 
     @property
     def requires_token(self) -> bool:
@@ -102,16 +195,26 @@ class CopilotAgent(CodingAgent):
         missing = [flag for flag in required if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text)]
         return version, missing
 
-    def check(self) -> AgentStatus:
+    def _probe_agent_cli(self) -> AgentStatus:
         try:
-            version, missing = self._inspect(None)
+            version, missing = self._inspect(None, allow_all=self.settings.allowed_tools.strip() == "all")
         except ConfigurationError as exc:
             return AgentStatus(reason=str(exc))
-        return AgentStatus(version=version, missing_flags=tuple(missing))
+        return AgentStatus(version=version, missing_flags=missing)
 
-    def prepare(
+    def check(self) -> AgentStatus:
+        """Deprecated compatibility alias for :meth:`is_available`."""
+        warnings.warn(
+            "CodingAgent.check() is deprecated; use is_available()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.is_available()
+
+    def prepare_arguments(
         self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
+        allow_all = allow_all or self.settings.allowed_tools.strip() == "all"
         version, missing = self._inspect(model, allow_all=allow_all, fusion_tier=fusion_tier)
         if missing:
             raise ConfigurationError("installed Copilot CLI lacks required options: " + ", ".join(missing))
@@ -130,13 +233,106 @@ class CopilotAgent(CodingAgent):
             arguments.append(f"--fusion-tier={fusion_tier}")
         return version, arguments
 
-    def start(
+    def prepare(
+        self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+    ) -> tuple[str, list[str]]:
+        """Deprecated compatibility alias for :meth:`prepare_arguments`."""
+        warnings.warn(
+            "CodingAgent.prepare() is deprecated; use prepare_arguments()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.prepare_arguments(prompt, model, allow_all=allow_all, fusion_tier=fusion_tier)
+
+    def execute(
         self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
     ) -> subprocess.Popen[bytes]:
         return self.runtime.start(job_id, arguments, token, stop)
+
+    def start(
+        self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
+    ) -> subprocess.Popen[bytes]:
+        """Deprecated compatibility alias for :meth:`execute`."""
+        warnings.warn(
+            "CodingAgent.start() is deprecated; use execute()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.execute(job_id, arguments, token, stop)
 
     def cancel(self, job_id: str) -> None:
         self.runtime.cancel(job_id)
 
     def finish(self, job_id: str) -> list[str]:
         return self.runtime.finish(job_id)
+
+
+class LegacyCodingAgent(CodingAgent):
+    """Explicit adapter marker for 3.4.x-style implementations."""
+
+    def prepare(
+        self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+    ) -> tuple[str, list[str]]:
+        raise NotImplementedError
+
+
+# Backward-compatible names for integrations that imported the planned names.
+CodingAgentABC = CodingAgent
+OldCodingAgent = LegacyCodingAgent
+
+
+class AgentRegistry:
+    """Thread-safe provider registry for multi-agent server startup."""
+
+    def __init__(self) -> None:
+        self._agents: dict[str, CodingAgent] = {}
+        self._lock = threading.RLock()
+
+    def register(self, instance: CodingAgent, *, name: str | None = None) -> str:
+        name = name or instance.name
+        if not name:
+            name = instance.__class__.__name__.removesuffix("Agent").lower()
+        AgentConfig(name=name)
+        with self._lock:
+            if name in self._agents:
+                raise ConfigurationError(f"agent {name!r} is already registered")
+            self._agents[name] = instance
+        return name
+
+    def get(self, name: str) -> CodingAgent | None:
+        with self._lock:
+            return self._agents.get(name)
+
+    def list_agents(self) -> list[str]:
+        with self._lock:
+            return list(self._agents)
+
+    def is_available(self, name: str) -> bool:
+        instance = self.get(name)
+        return instance is not None and bool(instance.is_available())
+
+
+AgentFactory = Callable[[ExecutionRuntime, CopilotSettings], CodingAgent]
+_FACTORIES: dict[str, AgentFactory] = {"copilot": CopilotAgent}
+
+
+def register_agent_factory(name: str, factory: AgentFactory) -> None:
+    """Register a provider before server startup; built-in development is Copilot-first."""
+    AgentConfig(name=name)
+    if name in _FACTORIES:
+        raise ConfigurationError(f"agent provider {name!r} is already registered")
+    _FACTORIES[name] = factory
+
+
+def create_agent_instance(
+    config: AgentConfig,
+    runtime: ExecutionRuntime | None = None,
+    settings: CopilotSettings | None = None,
+) -> CodingAgent:
+    """Create a provider adapter for an AgentConfig entry."""
+    factory = _FACTORIES.get(config.name)
+    if factory is None:
+        raise ConfigurationError(f"Unknown agent type: {config.name}; register a provider adapter before startup")
+    if runtime is None:
+        raise ConfigurationError(f"{config.name} requires an ExecutionRuntime")
+    return factory(runtime, settings or config.execution_settings(CopilotSettings()))

@@ -115,16 +115,16 @@ It does not bypass Docker or OS restrictions, nor enable built-in MCPs disabled 
 The installed Copilot CLI is checked for each requested flag before the job starts, including during `--dry-run`.
 Upgrade both RCA endpoints before using the options; ordinary runs remain compatible with older servers.
 
-## What exists in 3.0
+## Provider and execution interfaces
 
-One agent, GitHub Copilot CLI, behind two small interfaces:
+GitHub Copilot CLI is the built-in provider. Other providers register adapters against the same interfaces:
 
 | Piece | Where | Responsibility |
 |---|---|---|
-| `CodingAgent` | `server/agents.py` | Provider specifics: which options the CLI needs, how to build its arguments, how to ask whether it is usable (`check()`). `CopilotAgent` is the only implementation. |
+| `CodingAgent` | `server/agents.py` | Provider-specific CLI inspection (`is_available()`), argument preparation and execution. `CopilotAgent` is the reference implementation. |
 | `ExecutionRuntime` | `server/runtime.py` | Where the process runs: `DockerRuntime` (default, isolated workspace copy) or `HostRuntime` (explicit opt-in, no isolation). |
 | `JobManager` | `server/jobs.py` | One per project, one job at a time in each (a second `/run` for that project is refused while one is active; a shared `JobSlots` counter applies `max_concurrent_jobs` across projects): idempotency keys, log buffer, timeout, cancel, snapshot after the job. Knows nothing about Copilot flags. |
-| `CapabilityService` | `server/capabilities.py` | Answers `GET /api/v1/capabilities` from `CodingAgent.check()`. |
+| `CapabilityService` | `server/capabilities.py` | Answers `GET /api/v1/capabilities` with cached status for every configured provider. |
 
 ## The route is already generic
 
@@ -134,8 +134,10 @@ GET  /api/v1/capabilities                what this server can do right now
 ```
 
 `/api/v1/agents/copilot/execute` is simply the `copilot` case of the generic route, so existing clients keep
-working. A name the server does not know is `404 {"detail": "unknown agent: NAME"}`; a known agent that is
-switched off is `503`. The route chooses the agent and does nothing else provider-specific.
+working. With `[agents.*]` configuration, a disabled or unconfigured name returns `409`; a configured name
+without a registered adapter cannot start a job (`400`). Legacy single-agent servers keep their unknown-name
+`404` and disabled-Copilot `503` responses. If an `agent` body field is present it must match the URL (`400`
+otherwise); omitting it keeps older clients compatible. The route chooses the adapter, never substitutes Copilot.
 
 The client sends `--agent NAME` when given, and otherwise the `default_agent` the server reports in
 `/capabilities` (`copilot` for a server older than 3.0 that does not report one).
@@ -149,26 +151,70 @@ The client sends `--agent NAME` when given, and otherwise the `default_agent` th
   `COPILOT_GITHUB_TOKEN`.
 - Asking an agent runs its CLI, which takes seconds, so the answer is cached for 30 seconds.
   `?refresh=true` bypasses the cache; `/doctor` always uses it so a fix shows up immediately.
-- `started_at` is when this server process started. Jobs live in memory, so job history begins empty at that moment.
+- `started_at` is when this server process started. Job history survives restarts when persistence is enabled.
 
-## Why the interface is not redesigned yet
+## Configuring agents (R6, 3.5)
 
-`CodingAgent` is shaped by runtime plumbing (`prepare` / `start` / `cancel` / `finish`), not by what a caller
-wants to know (`is_available` / `execute` / `cancel`). `check()` was added now because diagnostics needed it, and
-it was kept additive: a second adapter that only implements the four abstract methods still works, and its
-`check()` falls back to `prepare()`.
+Use named TOML tables (or `[[agents]]` entries with a `name`):
 
-The redesign is roadmap item R6 (3.5), done together with the Claude adapter so that two real implementations,
-not one, decide the shape:
+```toml
+[agents.copilot]
+enabled = true
+runtime = "docker"
+image = "rca-copilot:latest"
+timeout = 1800
+max_timeout = 3600
+allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
+```
 
-- `CodingAgent` becomes `is_available()`, `execute()`, `cancel()`, with the runtime as a collaborator.
-- Configuration moves from `[copilot]` to `[agents.NAME]` with `[agents] default = "..."`; `[copilot]` keeps
-  working with a deprecation warning.
-- `GET /api/v1/agents` lists every agent's capability; `/capabilities` then carries a list built from it
-  (it already is a list today, with one entry).
-- `JobManager` stops assuming one agent: the job's agent name is chosen per request instead of being fixed at
-  server start.
+Each entry supports `enabled`, `runtime`, `executable`, `image`, `timeout`, `max_timeout`, `allowed_tools`,
+`max_output_bytes`, `max_workspace_bytes`, `max_file_bytes` and `max_jobs`. Names are lowercase identifiers
+starting with a letter. Enabled names must be unique; `timeout` cannot exceed `max_timeout`.
+`allowed_tools = "all"` enables Copilot's `--allow-all`; omitting it keeps the restricted default allowlist.
+An unset runtime inherits the legacy runtime default (Docker). Copilot retains `rca-copilot:latest`;
+other providers default to `ghcr.io/rca-agents/<name>:latest`. This is a naming convention, not a promise of
+published images: build or supply a real provider image.
 
-Until then, adding an agent means a new `CodingAgent` subclass, wiring it up in `server/cli.py`, and extending
-the one name check in the route (`server/api.py`) and the capability list (`server/capabilities.py`). R6 removes
-those three places.
+The legacy `[copilot]` section and `RCA_COPILOT_*` environment variables still load in 3.x and produce an
+equivalent agent entry, with a `DeprecationWarning`. Migrate by renaming `[copilot]` to `[agents.copilot]`;
+do not configure conflicting enabled entries in both formats. Use the new table for per-provider settings.
+
+`GET /api/v1/agents/available?project=NAME` returns the configured enabled names as a JSON array, without
+starting any CLI or probing availability. Like capabilities, it requires authentication, `read` scope and
+access to the selected project. Configuration is read at startup; restart after changing it.
+`GET /api/v1/capabilities` reports all configured providers, including disabled ones, with per-provider
+30-second probe caching and `?refresh=true`. The default is enabled Copilot, otherwise the first enabled entry.
+Jobs use their selected provider's timeouts, output limits, credential, cancellation and cleanup.
+There is still one active job per project, across all its agents, and a shared server-wide job limit.
+
+## R6 agent interface
+
+The provider adapter contract is now the modern `is_available()` / `execute()` / `cancel()` / `finish()` shape.
+Provider-specific CLI inspection and argument preparation live in each adapter:
+
+| Modern method | Purpose |
+|---|---|
+| `is_available()` | Lightweight, cached CLI capability inspection without running a prompt |
+| `prepare_arguments()` | Build provider-specific execution arguments |
+| `execute()` | Start the provider job through its runtime |
+| `cancel()` | Cancel a running provider job |
+| `finish()` | Collect provider cleanup information |
+
+The previous `check()` / `prepare()` / `start()` names remain as compatibility wrappers for 3.4.x adapters and
+emit `DeprecationWarning`. New provider implementations should use `is_available()`, `prepare_arguments()`, and
+`execute()`. `CopilotAgent` is the reference adapter, and `AgentRegistry` provides provider registration for
+future implementations.
+
+To add a provider, implement a `CodingAgent` subclass and register its factory with
+`register_agent_factory("provider", factory)` before starting the server. A factory receives the execution
+runtime and resolved execution settings. Implement `_probe_agent_cli()` returning `AgentStatus`,
+`prepare_arguments()`, `execute()`, `cancel()` and `finish()`; override `requires_token` as appropriate.
+Probes may inspect `--version` and `--help` but must never execute a prompt.
+Provider adapters own their CLI flags and authentication requirements. The supplied host/Docker runtimes
+launch the configured `executable` and pass `COPILOT_GITHUB_TOKEN` for Copilot or `<PROVIDER>_TOKEN` for
+other names; adapters needing another authentication mechanism must supply that integration themselves.
+An enabled provider with no factory fails server startup explicitly.
+
+Development is Copilot-first: Claude, Gemini and other adapters are not bundled or certified by this release.
+Multi-provider routing is tested using deterministic adapters, not live third-party CLIs. Use Docker isolation
+or separate VMs/accounts for provider deployments; host mode has the full permissions of the server account.

@@ -55,9 +55,12 @@ class ExecutionRuntime(ABC):
 class HostRuntime(ExecutionRuntime):
     """Opt-in execution with the server account's credentials and permissions."""
 
-    def __init__(self, root: Path, settings: CopilotSettings) -> None:
+    def __init__(
+        self, root: Path, settings: CopilotSettings, *, token_env: str = "COPILOT_GITHUB_TOKEN",
+    ) -> None:
         self.root = root.resolve()
         self.settings = settings
+        self.token_env = token_env
         self.executable: str | None = None
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.lock = threading.Lock()
@@ -111,7 +114,7 @@ class HostRuntime(ExecutionRuntime):
             raise ConfigurationError("host runtime has not been inspected")
         env = self._environment()
         if token:
-            env["COPILOT_GITHUB_TOKEN"] = token
+            env[self.token_env] = token
         with self.lock:
             if stop.is_set():
                 raise InterruptedError("execution cancelled before host process startup")
@@ -168,9 +171,11 @@ class HostRuntime(ExecutionRuntime):
 class DockerRuntime(ExecutionRuntime):
     def __init__(
         self, root: Path, settings: CopilotSettings, *, forbidden_secrets: tuple[str, ...] = (),
+        token_env: str = "COPILOT_GITHUB_TOKEN",
     ) -> None:
         self.root = root.resolve()
         self.settings = settings
+        self.token_env = token_env
         self.forbidden_secrets = tuple(secret.encode("utf-8") for secret in forbidden_secrets if secret)
         if not settings.image or settings.image.startswith("-") or any(c.isspace() for c in settings.image):
             raise ConfigurationError("invalid Docker image name")
@@ -247,7 +252,7 @@ class DockerRuntime(ExecutionRuntime):
         self.docker_env = env
         outputs = []
         for option in ("--version", "--help"):
-            command = [*self._base(network=False), "--entrypoint", "copilot", self.settings.image, option]
+            command = [*self._base(network=False), "--entrypoint", self.settings.executable, self.settings.image, option]
             try:
                 result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False, env=env)
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -287,11 +292,11 @@ class DockerRuntime(ExecutionRuntime):
         command = [
             *self._base(network=True), "--name", f"rca-{job_id}",
             "--mount", f"type=bind,src={workspace},dst=/workspace",
-            "--workdir", "/workspace", "--env", "COPILOT_GITHUB_TOKEN",
-            "--entrypoint", "copilot", self.settings.image, *arguments,
+            "--workdir", "/workspace", "--env", self.token_env,
+            "--entrypoint", self.settings.executable, self.settings.image, *arguments,
         ]
         env = self.docker_env.copy()
-        env["COPILOT_GITHUB_TOKEN"] = token
+        env[self.token_env] = token
         try:
             return subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -364,7 +369,8 @@ class DockerRuntime(ExecutionRuntime):
 
 def create_runtime(
     root: Path, settings: CopilotSettings, *, forbidden_secrets: tuple[str, ...] = (),
+    token_env: str = "COPILOT_GITHUB_TOKEN",
 ) -> ExecutionRuntime:
     if settings.runtime == "host":
-        return HostRuntime(root, settings)
-    return DockerRuntime(root, settings, forbidden_secrets=forbidden_secrets)
+        return HostRuntime(root, settings, token_env=token_env)
+    return DockerRuntime(root, settings, forbidden_secrets=forbidden_secrets, token_env=token_env)

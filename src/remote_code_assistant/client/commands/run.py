@@ -19,7 +19,7 @@ from remote_code_assistant.domain.exceptions import ConfigurationError, ServerUn
 from remote_code_assistant.models import AgentRequest
 
 FALLBACK_AGENT = "copilot"  # for servers too old to report their default agent
-_AGENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_AGENT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _TEMPLATE = re.compile(r"@[A-Za-z][A-Za-z0-9_-]*")  # a task that merely starts with @ and has spaces is plain text
 
 
@@ -105,7 +105,7 @@ class Run(Command):
             timeout = int(parsed.values["--timeout"]) if "--timeout" in parsed.values else None
             tier = parsed.get("--fusion-tier")
             request = AgentRequest(
-                project=context.require_project(), prompt=prompt, model=parsed.get("--model"),
+                project=context.require_project(), agent=agent, prompt=prompt, model=parsed.get("--model"),
                 allow_all=parsed.has("--allow-all"), fusion_tier=FusionTier(tier) if tier is not None else None,
                 timeout=timeout, dry_run=parsed.has("--dry-run"),
                 idempotency_key=parsed.get("--idempotency-key") or uuid4().hex,

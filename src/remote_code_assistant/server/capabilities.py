@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.config import AgentConfig, CopilotSettings
 from remote_code_assistant.domain.models import API_VERSION
 from remote_code_assistant.models import AgentCapability, CapabilitiesResponse, LimitsInfo
 from remote_code_assistant.server.agents import AgentStatus
@@ -53,6 +53,7 @@ class CapabilityService:
         tls: bool,
         jobs: Any | None,
         settings: CopilotSettings,
+        agents: tuple[AgentConfig, ...] = (),
         cache_seconds: float = CACHE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -63,20 +64,28 @@ class CapabilityService:
         self.tls = tls
         self.jobs = jobs
         self.settings = settings
+        self.agent_configs: dict[str, AgentConfig] = {}
+        for config in agents:
+            if config.name not in self.agent_configs or config.enabled:
+                self.agent_configs[config.name] = config
         self.cache_seconds = cache_seconds
         self.clock = clock
         self._lock = threading.Lock()
-        self._cached: tuple[float, AgentCapability] | None = None
+        self._cached: dict[str, tuple[float, AgentCapability]] = {}
 
     def capabilities(self, *, refresh: bool = False) -> CapabilitiesResponse:
-        s = self.settings
+        names = list(self.agent_configs) or [COPILOT]
+        default = next((name for name in names if self._settings(name).enabled), names[0])
+        if COPILOT in names and self._settings(COPILOT).enabled:
+            default = COPILOT
+        s = self._settings(default)
         slots = getattr(self.jobs, "slots", None)
         return CapabilitiesResponse(
             version=self.version,
             api_version=API_VERSION,
             project=self.name,
-            default_agent=COPILOT,
-            agents=[self.copilot(refresh=refresh)],
+            default_agent=default,
+            agents=[self.agent(name, refresh=refresh) for name in names],
             limits=LimitsInfo(
                 timeout=s.timeout, max_timeout=s.max_timeout,
                 max_output_bytes=s.max_output_bytes, max_jobs=s.max_jobs,
@@ -89,37 +98,52 @@ class CapabilityService:
         )
 
     def copilot(self, *, refresh: bool = False) -> AgentCapability:
+        return self.agent(COPILOT, refresh=refresh)
+
+    def agent(self, name: str, *, refresh: bool = False) -> AgentCapability:
         with self._lock:  # one probe at a time; concurrent callers reuse its result
-            if not refresh and self._cached and self.clock() - self._cached[0] < self.cache_seconds:
-                return self._cached[1]
-            result = self._probe()
-            self._cached = (self.clock(), result)
+            cached = self._cached.get(name)
+            if not refresh and cached and self.clock() - cached[0] < self.cache_seconds:
+                return cached[1]
+            result = self._probe(name)
+            self._cached[name] = (self.clock(), result)
             return result
 
     # ------------------------------------------------------------------ internals
-    def _probe(self) -> AgentCapability:
-        runtime = self.settings.runtime
-        if self.jobs is None or not self.settings.enabled:
+    def _settings(self, name: str) -> CopilotSettings:
+        config = self.agent_configs.get(name)
+        return config.execution_settings(self.settings) if config is not None else self.settings
+
+    def _probe(self, name: str) -> AgentCapability:
+        settings = self._settings(name)
+        runtime = settings.runtime
+        if not settings.enabled or (not self.agent_configs and self.jobs is None):
             return AgentCapability(
-                name=COPILOT, enabled=False, available=False, runtime=runtime,
-                reason="disabled in the server configuration (copilot.enabled = false)",
+                name=name, enabled=False, available=False, runtime=runtime,
+                reason=f"disabled in the server configuration ({name}.enabled = false)",
             )
-        agent = getattr(self.jobs, "agent", None)
+        registry = getattr(self.jobs, "registry", None)
+        agent = registry.get(name) if registry is not None else getattr(self.jobs, "agent", None)
         if agent is None:
             return AgentCapability(
-                name=COPILOT, enabled=True, available=False, runtime=runtime, reason="no agent is configured",
+                name=name, enabled=True, available=False, runtime=runtime, reason="no adapter is registered",
             )
         try:
-            status = agent.check()
+            agent.invalidate_availability_cache()
+            status = agent.is_available()
         except Exception as exc:  # a broken probe must not turn the diagnostics endpoint into a 500
             status = AgentStatus(reason=f"availability check failed ({type(exc).__name__})")
         reason = status.reason
         if status.missing_flags and not reason:
-            reason = "the installed Copilot CLI lacks options this server needs"
-        if reason is None and agent.requires_token and not getattr(self.jobs, "token", None):
-            reason = f"{TOKEN_VARIABLE} is not set on the server"
+            reason = f"the installed {name} CLI lacks options this server needs"
+        tokens = getattr(self.jobs, "agent_tokens", None)
+        token = tokens.get(name) if tokens is not None else getattr(self.jobs, "token", None)
+        if reason is None and agent.requires_token and not token:
+            variable = TOKEN_VARIABLE if name == COPILOT else f"{name.upper()}_TOKEN"
+            reason = f"{variable} is not set on the server"
         return AgentCapability(
-            name=COPILOT, enabled=True, available=reason is None, version=_short_version(status.version),
+            name=name, enabled=True, available=reason is None and not status.missing_flags,
+            version=_short_version(status.version),
             runtime=runtime,
             missing_flags=list(status.missing_flags), reason=self._scrub(reason) if reason else None,
         )
@@ -132,8 +156,9 @@ class CapabilityService:
             (str(home), "~"), (home.as_posix(), "~"),
         ):
             text = re.sub(re.escape(needle), placeholder, text, flags=re.IGNORECASE)
-        token = getattr(self.jobs, "token", None)
-        if token:
-            text = text.replace(token, "[REDACTED]")
+        tokens = [getattr(self.jobs, "token", None), *getattr(self.jobs, "agent_tokens", {}).values()]
+        for token in tokens:
+            if token:
+                text = text.replace(token, "[REDACTED]")
         text = " ".join(text.split())
         return text if len(text) <= _MAX_REASON else text[: _MAX_REASON - 3] + "..."

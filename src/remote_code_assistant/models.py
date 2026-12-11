@@ -32,6 +32,7 @@ class AgentRequest(BaseModel):
     timeout: int | None = Field(default=None, gt=0)
     dry_run: bool = False
     idempotency_key: str = Field(min_length=1, max_length=128)
+    agent: str = Field(default="copilot", pattern=r"^[a-z][a-z0-9_-]{0,63}$")
 
     @model_validator(mode="after")
     def validate_fusion_tier(self) -> "AgentRequest":
