@@ -628,10 +628,11 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 
 ## Roadmap and known limitations
 
-**Known limitations in 3.2** (each has a planned release, nothing here is a regression):
+**Known limitations**:
 
-- **One agent per server** (3.5 adds more). A server can expose several projects since 3.4; each runs one job at
-  a time and parallel jobs across projects need the Docker runtime.
+- **Copilot is the only bundled provider.** The 3.5 multi-agent infrastructure supports registered adapters via
+  `[agents.*]`; Claude and other adapters are not bundled. See [docs/agents.md](docs/agents.md#configuring-agents-r6-35).
+  Each project runs one job at a time across its agents; parallel jobs across projects require Docker.
 - **`/undo` reverses only pulls made by 3.1 or later**, and only the newest ten transactions are kept. It cannot
   restore a file whose backup you deleted.
 - **One active job per project** (and at most `execution.max_concurrent_jobs` across projects). Jobs, logs and
@@ -643,7 +644,7 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
   permissions other than the executable bit are not transferred. Snapshots are held in memory and are not meant
   for multi-GiB transfers.
 
-**Roadmap** (the 3.1 and 3.2 rows shipped; later releases are planned):
+**Roadmap** (3.1 through 3.4 shipped; 3.5 infrastructure is implemented in the current development tree):
 
 | Release | Theme | Contents |
 |---|---|---|
@@ -651,7 +652,7 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 | 3.2 (shipped) | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a local, offline `/commit`; prompt templates (`/run @implement task=T001`). |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
 | 3.4 (shipped) | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
-| 3.5 | Multi-agent | `[agents.*]` configuration, a redesigned agent interface, a Claude Code adapter. |
+| 3.5 (development) | Multi-agent | `[agents.*]` configuration, modern provider contract, registry, per-provider routing and capabilities. Copilot-first; additional adapters are future work. |
 | 4.0 | Cleanup | Removal of the deprecated names, legacy configuration and `/api/v1/commit`. |
 
 Explicitly rejected for now: web UI, database or message broker, continuous sync, server-side push,

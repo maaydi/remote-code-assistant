@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- R6 multi-agent infrastructure: `[agents.<name>]` / `[[agents]]` configuration, registered provider factories,
+  per-project registries, agent-selected execution and capabilities for every configured provider.
+- Authenticated `GET /api/v1/agents/available` lists enabled names without probing CLIs; requires `read` scope
+  and project access. Provider probes are cached independently and refreshed with `?refresh=true`.
+- Modern adapter contract: `is_available()`, `prepare_arguments()`, `execute()`, `cancel()` and `finish()`.
+  Copilot is the built-in reference; no Claude/Gemini adapter or provider image is bundled.
+
+### Changed
+- Legacy `[copilot]` settings and adapter methods remain compatible in 3.x with deprecation warnings.
+- Job execution, credentials, output limits, timeouts and cancellation use the selected provider.
+  One active job per project and the server-wide concurrency limit apply across providers.
+
+### Fixed
+- Legacy adapters without a provider name continue to handle Copilot jobs; legacy availability checks still work.
+- Host-runtime concurrency validation retains the 3.4 isolation restriction.
+- Agent URL/body mismatches are rejected rather than executing the wrong provider.
+- Persistent 3.4 Copilot idempotency keys remain replayable after upgrade.
+
 ## [3.4.0] - 2026-12-07
 
 "One server, several projects". See the README (*Several projects on one server*) and `docs/operations.md`.
