@@ -4,7 +4,6 @@ from remote_code_assistant.config.loader import load_settings, render_toml, writ
 from remote_code_assistant.config.models import (
     AgentConfig,
     ClientSettings,
-    CopilotSettings,
     ExecutionSettings,
     NotificationSettings,
     ProjectSettings,
@@ -19,7 +18,6 @@ __all__ = [
     "LOCAL_CONFIG_NAME",
     "AgentConfig",
     "ClientSettings",
-    "CopilotSettings",
     "ExecutionSettings",
     "NotificationSettings",
     "ProjectSettings",

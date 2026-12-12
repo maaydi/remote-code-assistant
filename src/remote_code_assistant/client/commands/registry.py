@@ -1,4 +1,4 @@
-"""Command registration, deprecated aliases and shell-style argument parsing."""
+"""Command registration, aliases and shell-style argument parsing."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from remote_code_assistant.cli.common import deprecated
 from remote_code_assistant.client.commands.base import GROUPS, Command
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.domain.exceptions import ConfigurationError
@@ -14,18 +13,12 @@ from remote_code_assistant.domain.exceptions import ConfigurationError
 
 @dataclass(frozen=True)
 class Alias:
-    """A deprecated name that runs another command and prints one deprecation line.
-
-    ``before``/``after`` are arguments added around the user's own: ``/copilot …`` is
-    ``/run --agent copilot …`` and ``/job <id>`` is ``/logs <id> --follow``.
-    """
+    """A name that runs another command with optional arguments added around its input."""
 
     name: str
     target: str
-    hint: str  # what to use instead, as shown in the deprecation line
     before: tuple[str, ...] = ()
     after: tuple[str, ...] = ()
-    deprecated: bool = True  # False: a plain synonym such as /quit, silent and not listed as deprecated
 
 
 def _check_name(name: str) -> None:
@@ -98,8 +91,6 @@ class CommandRegistry:
         name, arguments = parts[0], parts[1:]
         alias = self._aliases.get(name)
         if alias is not None:
-            if alias.deprecated:
-                deprecated(alias.name, alias.hint)
             name, arguments = alias.target, [*alias.before, *arguments, *alias.after]
         command = self._commands.get(name)
         if command is None:

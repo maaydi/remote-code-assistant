@@ -15,7 +15,7 @@ import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.enums import MODE_EXECUTABLE, MODE_REGULAR, MODE_SYMLINK
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.git import cmd as gitcmd
@@ -56,7 +56,7 @@ class HostRuntime(ExecutionRuntime):
     """Opt-in execution with the server account's credentials and permissions."""
 
     def __init__(
-        self, root: Path, settings: CopilotSettings, *, token_env: str = "COPILOT_GITHUB_TOKEN",
+        self, root: Path, settings: AgentConfig, *, token_env: str = "COPILOT_GITHUB_TOKEN",
     ) -> None:
         self.root = root.resolve()
         self.settings = settings
@@ -170,7 +170,7 @@ class HostRuntime(ExecutionRuntime):
 
 class DockerRuntime(ExecutionRuntime):
     def __init__(
-        self, root: Path, settings: CopilotSettings, *, forbidden_secrets: tuple[str, ...] = (),
+        self, root: Path, settings: AgentConfig, *, forbidden_secrets: tuple[str, ...] = (),
         token_env: str = "COPILOT_GITHUB_TOKEN",
     ) -> None:
         self.root = root.resolve()
@@ -368,7 +368,7 @@ class DockerRuntime(ExecutionRuntime):
 
 
 def create_runtime(
-    root: Path, settings: CopilotSettings, *, forbidden_secrets: tuple[str, ...] = (),
+    root: Path, settings: AgentConfig, *, forbidden_secrets: tuple[str, ...] = (),
     token_env: str = "COPILOT_GITHUB_TOKEN",
 ) -> ExecutionRuntime:
     if settings.runtime == "host":

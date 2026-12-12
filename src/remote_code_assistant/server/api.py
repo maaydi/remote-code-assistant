@@ -6,12 +6,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from remote_code_assistant import __version__
-from remote_code_assistant.config import AgentConfig, CopilotSettings, Settings
+from remote_code_assistant.config import AgentConfig, Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
 from remote_code_assistant.domain.models import ChangeSet
 from remote_code_assistant.models import (
@@ -40,17 +40,22 @@ from remote_code_assistant.server.stream import job_events
 from remote_code_assistant.server.sync_app import create_sync_app
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
-# Sent with the pre-3.0 route names; they keep working for all of 3.x and are removed in 4.0.
-_COMMIT_DEPRECATION = {"Deprecation": "true", "Link": '</api/v1/checkpoint>; rel="successor-version"'}
-
 
 def create_app(
-    projects: SnapshotService | ProjectRegistry, token: str | None, *, max_request_bytes: int = 1024 * 1024,
-    jobs: JobManager | None = None, copilot: CopilotSettings | None = None, tls: bool = False,
-    tokens: TokenStore | None = None, audit: AuditLog | None = None, rate_limit_per_minute: int = 0,
-    agents: list[AgentConfig] | None = None, settings: Settings | None = None,
+    projects: SnapshotService | ProjectRegistry,
+    token: str | None,
+    *,
+    max_request_bytes: int = 1024 * 1024,
+    jobs: JobManager | None = None,
+    agent_config: AgentConfig | None = None,
+    tls: bool = False,
+    tokens: TokenStore | None = None,
+    audit: AuditLog | None = None,
+    rate_limit_per_minute: int = 0,
+    agents: list[AgentConfig] | None = None,
+    settings: Settings | None = None,
 ) -> FastAPI:
-    """``projects`` is a :class:`ProjectRegistry`, or a single service (then ``jobs`` and ``copilot`` describe it)."""
+    """``projects`` is a :class:`ProjectRegistry`, or a single service (then ``jobs`` and ``agent_config`` describe it)."""
     configured_agents = tuple((settings.agents if settings is not None else []) if agents is None else agents)
     if isinstance(projects, ProjectRegistry):
         registry = projects
@@ -59,15 +64,32 @@ def create_app(
                 if not runtime.agent_configs:
                     runtime.agent_configs = configured_agents
     else:
-        registry = ProjectRegistry([ProjectRuntime(
-            projects.root.name, projects, jobs, getattr(jobs, "settings", None) or copilot or CopilotSettings(),
-            configured_agents,
-        )])
+        default_config = (
+            AgentConfig(name="copilot", enabled=False)
+            if not getattr(jobs, "settings", None)
+            else (jobs.settings if jobs is not None and hasattr(jobs, "settings") else None)
+        )
+        registry = ProjectRegistry(
+            [
+                ProjectRuntime(
+                    projects.root.name,
+                    projects,
+                    jobs,
+                    agent_config or default_config or AgentConfig(name="copilot", enabled=False),
+                    configured_agents,
+                )
+            ]
+        )
     started_at = datetime.now(UTC)
     capabilities = {
         runtime.name: CapabilityService(
-            root=runtime.root, name=runtime.name, version=__version__, started_at=started_at, tls=tls,
-            jobs=runtime.jobs, settings=runtime.settings,
+            root=runtime.root,
+            name=runtime.name,
+            version=__version__,
+            started_at=started_at,
+            tls=tls,
+            jobs=runtime.jobs,
+            agent_config=runtime.settings,
             agents=runtime.agent_configs,
         )
         for runtime in registry
@@ -116,12 +138,16 @@ def create_app(
             await run_in_threadpool(registry.shutdown)
 
     app = create_sync_app(
-        None, token, max_request_bytes=max_request_bytes,
+        None,
+        token,
+        max_request_bytes=max_request_bytes,
         project_dependency=select_project,
         service_name="remote-code-assistant-server",
         version=__version__,
         lifespan=lifespan,
-        tokens=tokens, audit=audit, rate_limit_per_minute=rate_limit_per_minute,
+        tokens=tokens,
+        audit=audit,
+        rate_limit_per_minute=rate_limit_per_minute,
     )
     app.title = "Remote Code Assistant Server"
     app.state.registry = registry
@@ -262,14 +288,5 @@ def create_app(
     @app.post("/api/v1/checkpoint", response_model=CommitResponse, dependencies=checkpoints)
     def checkpoint(http: Request, body: CommitRequest) -> CommitResponse:
         return run_commit(http, body)
-
-    @app.post("/api/v1/commit", response_model=CommitResponse, dependencies=checkpoints, deprecated=True)
-    def commit(http: Request, body: CommitRequest, response: Response) -> CommitResponse:
-        try:
-            result = run_commit(http, body)
-        except HTTPException as exc:
-            raise HTTPException(exc.status_code, exc.detail, headers=_COMMIT_DEPRECATION) from exc
-        response.headers.update(_COMMIT_DEPRECATION)
-        return result
 
     return app

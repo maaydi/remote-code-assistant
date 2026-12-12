@@ -5,16 +5,13 @@ from __future__ import annotations
 import functools
 import ipaddress
 from collections.abc import Callable
-from typing import TYPE_CHECKING, ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar
 from urllib.parse import urlparse
 
 import typer
 
 from remote_code_assistant.cli import output
 from remote_code_assistant.domain.exceptions import EXIT_INTERRUPTED, RcaError
-
-if TYPE_CHECKING:
-    from remote_code_assistant.config import Settings
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -43,20 +40,6 @@ def error(message: str) -> None:
 
 def warn(message: str) -> None:
     output.secho(f"Warning: {message}", fg=typer.colors.YELLOW, err=True)
-
-
-def deprecated(old: str, new: str) -> None:
-    """The single yellow line printed (on stderr) when a deprecated command is used."""
-    output.secho(f"{old} is deprecated; use {new}", fg=typer.colors.YELLOW, err=True)
-
-
-def report_deprecations(settings: Settings, seen: set[str] | None = None) -> None:
-    """Print each legacy-configuration notice once (``seen`` spans several loads of one command)."""
-    seen = set() if seen is None else seen
-    for message in settings.deprecations:
-        if message not in seen:
-            seen.add(message)
-            warn(message)
 
 
 def is_loopback(host: str | None) -> bool:

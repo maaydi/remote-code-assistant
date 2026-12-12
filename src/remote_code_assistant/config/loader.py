@@ -1,4 +1,4 @@
-"""Layered configuration: defaults < file < legacy ``GIT_SYNC_*`` < ``RCA_*`` environment < command line."""
+"""Layered configuration: defaults < file < ``RCA_*`` environment < command line."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from remote_code_assistant.config import legacy
 from remote_code_assistant.config.models import SECTIONS, Settings
 from remote_code_assistant.config.paths import LOCAL_CONFIG_NAME, user_config_path
 from remote_code_assistant.domain.exceptions import ConfigurationError
@@ -24,7 +23,7 @@ ENV_ALIASES = {
 }
 
 
-def _discover(config: Path | None, env: Mapping[str, str], notes: list[str]) -> Path | None:
+def _discover(config: Path | None, env: Mapping[str, str]) -> Path | None:
     explicit = config or (Path(env["RCA_CONFIG"]).expanduser() if env.get("RCA_CONFIG") else None)
     if explicit:
         if not explicit.is_file():
@@ -33,15 +32,14 @@ def _discover(config: Path | None, env: Mapping[str, str], notes: list[str]) -> 
     for candidate in (Path.cwd() / LOCAL_CONFIG_NAME, user_config_path()):
         if candidate.is_file():
             return candidate
-    return legacy.discover(env, notes)
+    return None
 
 
-def _read_file(path: Path, notes: list[str]) -> dict[str, Any]:
+def _read_file(path: Path) -> dict[str, Any]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigurationError(f"cannot read configuration file {path}: {exc}") from exc
-    legacy.translate_file(data, path, notes)
     return data
 
 
@@ -63,19 +61,16 @@ def load_settings(
     overrides: Mapping[str, Mapping[str, Any]] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Settings:
-    """Load the effective settings. Legacy inputs are honoured and listed in ``Settings.deprecations``."""
+    """Load the effective settings from the current schema and environment variables."""
     env = os.environ if env is None else env
-    notes: list[str] = []
-    path = _discover(config, env, notes)
-    data = _read_file(path, notes) if path else {}
+    path = _discover(config, env)
+    data = _read_file(path) if path else {}
     for section in SECTIONS:
         if section in data and not isinstance(data[section], dict):
             raise ConfigurationError(f"[{section}] must be a configuration table")
-        if section in data or section != "copilot":
-            data.setdefault(section, {})
+        data.setdefault(section, {})
 
-    field_names = {section: model.model_fields for section, model in SECTIONS.items()}
-    layers = [legacy.read_env(env, field_names, notes), _read_env(env), overrides or {}]
+    layers = [_read_env(env), overrides or {}]
     for layer in layers:
         for section, values in layer.items():
             filtered = {k: v for k, v in values.items() if v is not None}
@@ -86,7 +81,6 @@ def load_settings(
     except ValidationError as exc:
         raise ConfigurationError(f"invalid configuration: {exc}") from exc
     settings.config_file = path
-    settings.deprecations = list(dict.fromkeys(notes))  # de-duplicated, in the order discovered
     return settings
 
 
@@ -114,17 +108,11 @@ def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
                     continue
                 lines.append(f"[[{_toml_key(section)}]]")
                 lines.extend(
-                    f"{_toml_key(key)} = {_toml_value(value)}"
-                    for key, value in table.items()
-                    if value is not None
+                    f"{_toml_key(key)} = {_toml_value(value)}" for key, value in table.items() if value is not None
                 )
                 lines.append("")
             continue
-        items = {
-            k: v
-            for k, v in values.items()
-            if v is not None and not isinstance(v, (Mapping, list))
-        }
+        items = {k: v for k, v in values.items() if v is not None and not isinstance(v, (Mapping, list))}
         if items:
             lines.append(f"[{section}]")
             lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in items.items())
@@ -144,29 +132,25 @@ def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
                 list_name = _toml_key(name)
                 lines.append(f"[[{list_name}]]" if section == list_name else f"[[{section}.{list_name}]]")
                 lines.extend(
-                    f"{_toml_key(key)} = {_toml_value(value)}"
-                    for key, value in table.items()
-                    if value is not None
+                    f"{_toml_key(key)} = {_toml_value(value)}" for key, value in table.items() if value is not None
                 )
                 lines.append("")
     return "\n".join(lines)
 
 
 def write_settings(path: Path, settings: Settings) -> None:
+    """Write settings to TOML file, masking the token for security."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if os.name != "nt" and path.is_file():
             os.chmod(path, 0o600)
         with open(path, "w", encoding="utf-8", opener=_private_file) as stream:
             data = settings.model_dump(mode="json")
-            data["agents"] = [
-                {"name": agent.name, **agent.execution_settings(settings.copilot).model_dump(mode="json")}
-                for agent in settings.agents
-            ]
-            data.pop("copilot")
-            if not data["agents"] and settings.copilot.enabled:
-                data["copilot"] = settings.copilot.model_dump(mode="json")
-            data["security"]["token"] = settings.token
+            # Add agent names alongside their configs
+            agents_with_names = [{"name": agent.name, **agent.model_dump(mode="json")} for agent in settings.agents]
+            data["agents"] = agents_with_names
+            token_value = settings.token  # the property already unwraps SecretStr
+            data["security"]["token"] = token_value
             stream.write(render_toml(data))
     except OSError as exc:
         raise ConfigurationError(f"cannot write configuration file {path}: {exc}") from exc

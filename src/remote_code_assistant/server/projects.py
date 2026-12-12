@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from remote_code_assistant.config import AgentConfig, CopilotSettings, Settings
+from remote_code_assistant.config import AgentConfig, Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.server.jobs import JobManager
@@ -49,7 +49,7 @@ class ProjectRuntime:
     name: str
     service: SnapshotService
     jobs: JobManager | None = None
-    settings: CopilotSettings = field(default_factory=CopilotSettings)
+    settings: AgentConfig = field(default_factory=lambda: AgentConfig(name="copilot", enabled=False))
     agent_configs: tuple[AgentConfig, ...] = field(default_factory=tuple)
 
     @property

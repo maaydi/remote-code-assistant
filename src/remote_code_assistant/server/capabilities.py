@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from remote_code_assistant.config import AgentConfig, CopilotSettings
+from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.models import API_VERSION
 from remote_code_assistant.models import AgentCapability, CapabilitiesResponse, LimitsInfo
 from remote_code_assistant.server.agents import AgentStatus
@@ -52,7 +52,7 @@ class CapabilityService:
         started_at: datetime,
         tls: bool,
         jobs: Any | None,
-        settings: CopilotSettings,
+        agent_config: AgentConfig,
         agents: tuple[AgentConfig, ...] = (),
         cache_seconds: float = CACHE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
@@ -63,7 +63,7 @@ class CapabilityService:
         self.started_at = started_at
         self.tls = tls
         self.jobs = jobs
-        self.settings = settings
+        self.agent_config: AgentConfig = agent_config
         self.agent_configs: dict[str, AgentConfig] = {}
         for config in agents:
             if config.name not in self.agent_configs or config.enabled:
@@ -110,9 +110,9 @@ class CapabilityService:
             return result
 
     # ------------------------------------------------------------------ internals
-    def _settings(self, name: str) -> CopilotSettings:
+    def _settings(self, name: str) -> AgentConfig:
         config = self.agent_configs.get(name)
-        return config.execution_settings(self.settings) if config is not None else self.settings
+        return (config or self.agent_config).execution_settings()
 
     def _probe(self, name: str) -> AgentCapability:
         settings = self._settings(name)

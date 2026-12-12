@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from remote_code_assistant.config import CopilotSettings
+from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, FileChangeSummary, SkippedFile
 from remote_code_assistant.models import AgentRequest, JobLogs, JobResponse
@@ -53,7 +53,7 @@ class _Job:
     baseline: set[tuple[str, str, str | None, str | None]] | None = None
     changes: ChangeSet | None = None
     agent: CodingAgent | None = None
-    settings: CopilotSettings | None = None
+    settings: AgentConfig | None = None
     token: str | None = None
 
 
@@ -96,11 +96,11 @@ class JobSlots:
 
 class JobManager:
     def __init__(
-        self, service: SnapshotService, agent: CodingAgent, settings: CopilotSettings, token: str | None,
+        self, service: SnapshotService, agent: CodingAgent, settings: AgentConfig, token: str | None,
         *, store: JobStore | None = None, notifier: Notifier | None = None,
         name: str | None = None, slots: JobSlots | None = None,
         registry: AgentRegistry | None = None,
-        agent_settings: dict[str, CopilotSettings] | None = None,
+        agent_settings: dict[str, AgentConfig] | None = None,
         agent_tokens: dict[str, str | None] | None = None,
     ) -> None:
         self.service = service

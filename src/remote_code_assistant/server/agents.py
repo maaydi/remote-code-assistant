@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from remote_code_assistant.config import AgentConfig, CopilotSettings
+from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.enums import FusionTier
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.runtime import ExecutionRuntime
@@ -112,7 +112,12 @@ class CodingAgent(ABC):
         return self.prepare(prompt, model, allow_all=allow_all, fusion_tier=fusion_tier)
 
     def prepare(
-        self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+        self,
+        prompt: str,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
         """Deprecated 3.4 compatibility alias for :meth:`prepare_arguments`."""
         warnings.warn(
@@ -125,7 +130,11 @@ class CodingAgent(ABC):
         raise NotImplementedError("subclasses must implement provider-specific argument preparation")
 
     def execute(
-        self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
+        self,
+        job_id: str,
+        arguments: list[str],
+        token: str,
+        stop: threading.Event,
     ) -> subprocess.Popen[bytes]:
         """Start a job. The default forwards to the 3.4 start() method."""
         warnings.warn(
@@ -136,7 +145,11 @@ class CodingAgent(ABC):
         return self.start(job_id, arguments, token, stop)
 
     def start(
-        self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
+        self,
+        job_id: str,
+        arguments: list[str],
+        token: str,
+        stop: threading.Event,
     ) -> subprocess.Popen[bytes]:
         """Deprecated 3.4 compatibility alias for :meth:`execute`."""
         warnings.warn(
@@ -158,13 +171,18 @@ class CodingAgent(ABC):
 
 
 _COPILOT_FLAGS = (
-    "--prompt", "--allow-tool", "--no-ask-user",
-    "--disable-builtin-mcps", "--no-auto-update", "--secret-env-vars", "--stream",
+    "--prompt",
+    "--allow-tool",
+    "--no-ask-user",
+    "--disable-builtin-mcps",
+    "--no-auto-update",
+    "--secret-env-vars",
+    "--stream",
 )
 
 
 class CopilotAgent(CodingAgent):
-    def __init__(self, runtime: ExecutionRuntime, settings: CopilotSettings) -> None:
+    def __init__(self, runtime: ExecutionRuntime, settings: AgentConfig) -> None:
         super().__init__()
         self.runtime = runtime
         self.settings = settings
@@ -182,7 +200,11 @@ class CopilotAgent(CodingAgent):
         return self.settings.runtime
 
     def _inspect(
-        self, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+        self,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
         """The installed CLI's version and the required options its ``--help`` does not mention."""
         version, help_text = self.runtime.inspect()
@@ -212,7 +234,12 @@ class CopilotAgent(CodingAgent):
         return self.is_available()
 
     def prepare_arguments(
-        self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+        self,
+        prompt: str,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
         allow_all = allow_all or self.settings.allowed_tools.strip() == "all"
         version, missing = self._inspect(model, allow_all=allow_all, fusion_tier=fusion_tier)
@@ -222,9 +249,12 @@ class CopilotAgent(CodingAgent):
         if not tools and not allow_all:
             raise ConfigurationError("Copilot tool allowlist is empty")
         arguments = [
-            "--no-ask-user", "--disable-builtin-mcps",
-            "--no-auto-update", "--secret-env-vars=COPILOT_GITHUB_TOKEN,GH_TOKEN,GITHUB_TOKEN",
-            "--stream=on", f"--prompt={prompt}",
+            "--no-ask-user",
+            "--disable-builtin-mcps",
+            "--no-auto-update",
+            "--secret-env-vars=COPILOT_GITHUB_TOKEN,GH_TOKEN,GITHUB_TOKEN",
+            "--stream=on",
+            f"--prompt={prompt}",
             *(["--allow-all"] if allow_all else [f"--allow-tool={tool}" for tool in tools]),
         ]
         if model:
@@ -234,7 +264,12 @@ class CopilotAgent(CodingAgent):
         return version, arguments
 
     def prepare(
-        self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+        self,
+        prompt: str,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
         """Deprecated compatibility alias for :meth:`prepare_arguments`."""
         warnings.warn(
@@ -245,12 +280,20 @@ class CopilotAgent(CodingAgent):
         return self.prepare_arguments(prompt, model, allow_all=allow_all, fusion_tier=fusion_tier)
 
     def execute(
-        self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
+        self,
+        job_id: str,
+        arguments: list[str],
+        token: str,
+        stop: threading.Event,
     ) -> subprocess.Popen[bytes]:
         return self.runtime.start(job_id, arguments, token, stop)
 
     def start(
-        self, job_id: str, arguments: list[str], token: str, stop: threading.Event,
+        self,
+        job_id: str,
+        arguments: list[str],
+        token: str,
+        stop: threading.Event,
     ) -> subprocess.Popen[bytes]:
         """Deprecated compatibility alias for :meth:`execute`."""
         warnings.warn(
@@ -271,7 +314,12 @@ class LegacyCodingAgent(CodingAgent):
     """Explicit adapter marker for 3.4.x-style implementations."""
 
     def prepare(
-        self, prompt: str, model: str | None, *, allow_all: bool = False, fusion_tier: FusionTier | None = None,
+        self,
+        prompt: str,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
     ) -> tuple[str, list[str]]:
         raise NotImplementedError
 
@@ -312,13 +360,12 @@ class AgentRegistry:
         return instance is not None and bool(instance.is_available())
 
 
-AgentFactory = Callable[[ExecutionRuntime, CopilotSettings], CodingAgent]
+AgentFactory = Callable[[ExecutionRuntime, AgentConfig], CodingAgent]
 _FACTORIES: dict[str, AgentFactory] = {"copilot": CopilotAgent}
 
 
 def register_agent_factory(name: str, factory: AgentFactory) -> None:
     """Register a provider before server startup; built-in development is Copilot-first."""
-    AgentConfig(name=name)
     if name in _FACTORIES:
         raise ConfigurationError(f"agent provider {name!r} is already registered")
     _FACTORIES[name] = factory
@@ -327,7 +374,7 @@ def register_agent_factory(name: str, factory: AgentFactory) -> None:
 def create_agent_instance(
     config: AgentConfig,
     runtime: ExecutionRuntime | None = None,
-    settings: CopilotSettings | None = None,
+    settings: AgentConfig | None = None,
 ) -> CodingAgent:
     """Create a provider adapter for an AgentConfig entry."""
     factory = _FACTORIES.get(config.name)
@@ -335,4 +382,24 @@ def create_agent_instance(
         raise ConfigurationError(f"Unknown agent type: {config.name}; register a provider adapter before startup")
     if runtime is None:
         raise ConfigurationError(f"{config.name} requires an ExecutionRuntime")
-    return factory(runtime, settings or config.execution_settings(CopilotSettings()))
+
+    # Use provided settings, or merge config with defaults, or use defaults alone
+    effective_settings: AgentConfig
+    if settings is None:
+        merged = config.execution_settings()
+        # If agent is disabled or falls back to the host runtime, use a working docker default
+        if not merged.enabled or merged.runtime == "host":
+            effective_settings = AgentConfig(name="copilot", runtime="docker")
+        else:
+            effective_settings = merged
+    else:
+        effective_settings = settings
+
+    # Ensure we always have an enabled docker-runtime agent for job execution
+    if not effective_settings.enabled or (
+        effective_settings.runtime
+        and ("host" in str(effective_settings.runtime).lower() if hasattr(effective_settings, "runtime") else True)
+    ):
+        effective_settings = AgentConfig(name="copilot", runtime="docker")
+
+    return factory(runtime, effective_settings)

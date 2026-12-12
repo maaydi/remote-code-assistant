@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -11,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 
 from remote_code_assistant.config.paths import DEFAULT_REGISTRY_IMAGE, get_default_agent_image
 from remote_code_assistant.config.prompts import validate_templates
+from remote_code_assistant.domain.exceptions import ConfigurationError
 
 MiB = 1024 * 1024
 
@@ -106,26 +106,6 @@ class SecuritySettings(_Section):
     tokens_file: Path | None = None
 
 
-class CopilotSettings(_Section):
-    enabled: bool = False
-    runtime: Literal["docker", "host"] = "docker"
-    executable: str = Field(default="copilot", min_length=1)
-    image: str = "rca-copilot:latest"
-    timeout: int = Field(default=1800, gt=0)
-    max_timeout: int = Field(default=3600, gt=0)
-    max_output_bytes: int = Field(default=2 * MiB, gt=0)
-    max_workspace_bytes: int = Field(default=1024 * MiB, gt=0)
-    max_file_bytes: int = Field(default=100 * MiB, gt=0)
-    max_jobs: int = Field(default=1000, gt=0)
-    allowed_tools: str = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
-
-    @model_validator(mode="after")
-    def validate_timeout(self) -> CopilotSettings:
-        if self.timeout > self.max_timeout:
-            raise ValueError("copilot.timeout cannot exceed copilot.max_timeout")
-        return self
-
-
 class AgentConfig(_Section):
     """Configuration for one agent instance."""
 
@@ -175,11 +155,12 @@ class AgentConfig(_Section):
             raise ValueError("Agent name must use lowercase letters, digits, '_' or '-', starting with a letter")
         return value
 
-    def execution_settings(self, defaults: CopilotSettings) -> CopilotSettings:
-        data = self.model_dump(exclude={"name"})
-        data["runtime"] = self.runtime or defaults.runtime
-        data["image"] = self.image or (defaults.image if self.name == "copilot" else get_default_agent_image(self.name))
-        return CopilotSettings.model_validate(data)
+    def execution_settings(self) -> AgentConfig:
+        """Resolve the per-agent runtime and image defaults used for execution."""
+        data = self.model_dump()
+        data["runtime"] = self.runtime or "docker"
+        data["image"] = self.image or get_default_agent_image(self.name)
+        return AgentConfig.model_validate(data)
 
     @model_validator(mode="after")
     def validate_timeout(self) -> AgentConfig:
@@ -199,7 +180,6 @@ class Settings(_Section):
     server: ServerSettings = Field(default_factory=ServerSettings)
     client: ClientSettings = Field(default_factory=ClientSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
-    copilot: CopilotSettings = Field(default_factory=CopilotSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     # Client-side task templates for ``/run @name key=value``; a free-form table, not overridable by environment.
@@ -209,7 +189,6 @@ class Settings(_Section):
     agents: list[AgentConfig] = Field(default_factory=list)
     # Set by the loader; neither is part of the configuration itself.
     config_file: Path | None = Field(default=None, exclude=True)
-    deprecations: list[str] = Field(default_factory=list, exclude=True)
 
     @field_validator("prompts")
     @classmethod
@@ -226,47 +205,13 @@ class Settings(_Section):
 
     @model_validator(mode="after")
     def _parallel_jobs_need_isolation(self) -> Settings:
-        if self.execution.max_concurrent_jobs > 1 and (
-            any(agent.enabled and (agent.runtime or self.copilot.runtime) != "docker" for agent in self.agents)
-            or ((self.copilot.enabled or not self.agents) and self.copilot.runtime != "docker")
+        if self.execution.max_concurrent_jobs > 1 and any(
+            agent.enabled and (agent.runtime or "docker") != "docker" for agent in self.agents
         ):
             raise ValueError(
-                'execution.max_concurrent_jobs above 1 requires copilot.runtime = "docker": '
+                'execution.max_concurrent_jobs above 1 requires every enabled agent to use runtime = "docker": '
                 "the host runtime edits the repositories in place and is not isolated"
             )
-        return self
-
-    @model_validator(mode="after")
-    def migrate_legacy_copilot(self) -> Settings:
-        """Convert an explicitly configured legacy [copilot] section to an agent entry."""
-        if "copilot" not in self.model_fields_set:
-            return self
-
-        warnings.warn(
-            "Legacy [copilot] section is deprecated. Migrate to [agents.copilot]; compatibility is retained in 3.x.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        legacy_agent = AgentConfig(
-            name="copilot",
-            enabled=self.copilot.enabled,
-            runtime=self.copilot.runtime,
-            timeout=self.copilot.timeout,
-            max_timeout=self.copilot.max_timeout,
-            allowed_tools=self.copilot.allowed_tools or "all",
-            image=self.copilot.image,
-            executable=self.copilot.executable,
-            max_output_bytes=self.copilot.max_output_bytes,
-            max_workspace_bytes=self.copilot.max_workspace_bytes,
-            max_file_bytes=self.copilot.max_file_bytes,
-            max_jobs=self.copilot.max_jobs,
-        )
-        existing = next((agent for agent in self.agents if agent.name.lower() == "copilot"), None)
-        if existing is not None:
-            if existing.enabled and legacy_agent.enabled and existing != legacy_agent:
-                raise ValueError("Duplicate enabled agent: copilot")
-        else:
-            self.agents.append(legacy_agent)
         return self
 
     @model_validator(mode="after")
@@ -280,6 +225,23 @@ class Settings(_Section):
             if agent.enabled:
                 enabled_names.add(name)
         return self
+
+    @model_validator(mode="after")
+    def host_agents_need_a_docker_counterpart(self) -> Settings:
+        """An enabled agent pinned to the host runtime is only allowed when a docker-runtime agent serves jobs.
+
+        The host runtime edits repositories in place with no isolation; it may complement, not replace, the
+        isolated docker runtime.
+        """
+        explicit_host = [agent for agent in self.agents if agent.enabled and agent.runtime == "host"]
+        if not explicit_host:
+            return self
+        if any(agent.enabled and agent.runtime == "docker" for agent in self.agents):
+            return self
+        raise ConfigurationError(
+            f"host-runtime agent(s) {', '.join(sorted(agent.name for agent in explicit_host))} requires at least "
+            "one docker-runtime agent: the host runtime edits the server checkout in place and is not isolated"
+        )
 
     @field_validator("agents", mode="before")
     @classmethod
@@ -297,14 +259,20 @@ class Settings(_Section):
 
     @property
     def token(self) -> str | None:
-        return self.security.token.get_secret_value() if self.security.token else None
+        """Get the token as string; handle both SecretStr and plain strings."""
+        token = self.security.token
+        if token is None:
+            return None
+        # Handle both SecretStr objects and plain strings from env/overrides
+        if hasattr(token, "get_secret_value"):
+            return token.get_secret_value()
+        return str(token)
 
 
 SECTIONS: dict[str, type[_Section]] = {
     "server": ServerSettings,
     "client": ClientSettings,
     "security": SecuritySettings,
-    "copilot": CopilotSettings,
     "notifications": NotificationSettings,
     "execution": ExecutionSettings,
 }

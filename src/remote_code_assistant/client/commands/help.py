@@ -26,9 +26,6 @@ class Help(Command):
             command = registry.find(name)
             if command is None:
                 raise ConfigurationError(f"unknown command: {name}")
-            alias = registry.alias(name)
-            if alias is not None and alias.deprecated:
-                output.echo(f"{name} is deprecated and will be removed in 4.0; use {alias.hint}\n")
             output.echo(f"  {command.documentation()}")
             return
         show_all = parsed.has("--all")
@@ -37,10 +34,5 @@ class Help(Command):
             output.secho(f"\n{section}", bold=True)
             for command in commands:
                 output.echo(f"  {command.documentation()}")
-        deprecated = [alias for alias in registry.aliases if alias.deprecated]
-        if show_all and deprecated:
-            output.secho("\nDeprecated (removed in 4.0)", bold=True)
-            for alias in deprecated:
-                output.echo(f"  {alias.name} -> {alias.hint}")
-        elif not show_all:
-            output.echo("\n/help --all also lists deprecated and reserved commands.")
+        if not show_all:
+            output.echo("\n/help --all also lists commands normally hidden from help.")

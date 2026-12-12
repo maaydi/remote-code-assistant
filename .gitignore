@@ -11,3 +11,5 @@ remote-code-assistant.toml
 .ruff_cache/
 .coverage
 htmlcov/
+.vscode/
+.idea

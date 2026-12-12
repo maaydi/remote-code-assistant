@@ -96,9 +96,10 @@ def build_operations(
     state = resolve_state_dir(settings, specs)
     audit = AuditLog(state / "audit.jsonl") if state and server.audit_log else None
     stores: dict[str, JobStore] = {}
+    # Get max_jobs from enabled agents, fallback to a reasonable default for Copilot
     max_jobs = max(
         (agent.max_jobs for agent in settings.agents if agent.enabled),
-        default=settings.copilot.max_jobs,
+        default=1000,  # Copilot's typical default value
     )
     if state and server.persist:
         for spec in specs:

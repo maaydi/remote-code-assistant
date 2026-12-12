@@ -339,7 +339,7 @@ class _Run:
         if not agent.enabled:
             return Check(
                 "agent", title, "warn", f"{agent.name} is disabled on the server: {agent.reason}",
-                "Enable it in the server's [copilot] section to use /run. /status and /pull work without it.",
+                "Enable it in [agents] section of the server's configuration or set AGENT_<name>_ENABLED=true. /status and /pull work without it.",
             )
         if not agent.available:
             flags = f"; missing options: {', '.join(agent.missing_flags)}" if agent.missing_flags else ""

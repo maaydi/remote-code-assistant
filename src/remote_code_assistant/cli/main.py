@@ -11,7 +11,7 @@ import typer
 from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from remote_code_assistant import __version__
-from remote_code_assistant.cli.common import deprecated, handle_errors, mask_secret, report_deprecations
+from remote_code_assistant.cli.common import handle_errors, mask_secret
 from remote_code_assistant.cli.tokens import tokens_app
 from remote_code_assistant.client.commands.doctor import run_standalone
 from remote_code_assistant.client.shell import open_context, open_local_context, run_shell
@@ -70,11 +70,10 @@ app.add_typer(tokens_app)
 
 
 def _load(
-    config: Path | None, overrides: Mapping[str, Mapping[str, Any]], seen: set[str] | None = None,
+    config: Path | None,
+    overrides: Mapping[str, Mapping[str, Any]],
 ) -> Settings:
-    settings = load_settings(config, overrides)
-    report_deprecations(settings, seen)
-    return settings
+    return load_settings(config, overrides)
 
 
 def _version(value: bool) -> None:
@@ -99,14 +98,20 @@ def main(
     ca_cert: Annotated[Path | None, typer.Option("--ca-cert")] = None,
     insecure: Annotated[bool, typer.Option("--insecure", help="Disable TLS verification.")] = False,
     timeout: Annotated[float | None, typer.Option()] = None,
-    plain: Annotated[bool, typer.Option("--plain", envvar="RCA_PLAIN", help="Use the plain prompt (no history/completion).")] = False,
+    plain: Annotated[
+        bool, typer.Option("--plain", envvar="RCA_PLAIN", help="Use the plain prompt (no history/completion).")
+    ] = False,
 ) -> None:
     ctx.obj = {
         "config": config,
         "overrides": {
             "client": {
-                "server_url": server_url, "project": project, "ca_cert": ca_cert,
-                "verify_tls": False if insecure else None, "timeout": timeout, "use": use,
+                "server_url": server_url,
+                "project": project,
+                "ca_cert": ca_cert,
+                "verify_tls": False if insecure else None,
+                "timeout": timeout,
+                "use": use,
             },
             "security": {"token": token},
         },
@@ -134,23 +139,25 @@ def init(
     target = path or (Path.cwd() / LOCAL_CONFIG_NAME if local else user_config_path())
     if target.exists() and not force:
         raise ConfigurationError(f"{target} already exists (use --force to overwrite)")
-    seen: set[str] = set()
-    settings = _load(ctx.obj["config"], ctx.obj["overrides"], seen)
+    settings = _load(ctx.obj["config"], ctx.obj["overrides"])
     root = project.expanduser().resolve() if project else None
     client_url = server_url or settings.client.server_url
     secret = token or settings.token
     if client_url:
         if not secret:
             raise ConfigurationError("server token is not configured; use --token or RCA_TOKEN")
-        settings = _load(ctx.obj["config"], {
-            **ctx.obj["overrides"],
-            "client": {
-                **ctx.obj["overrides"]["client"],
-                "server_url": client_url,
-                "project": gitcmd.repo_root(root or settings.client.project or Path.cwd()),
+        settings = _load(
+            ctx.obj["config"],
+            {
+                **ctx.obj["overrides"],
+                "client": {
+                    **ctx.obj["overrides"]["client"],
+                    "server_url": client_url,
+                    "project": gitcmd.repo_root(root or settings.client.project or Path.cwd()),
+                },
+                "security": {"token": secret},
             },
-            "security": {"token": secret},
-        }, seen)
+        )
         with open_context(settings) as context:
             typer.echo(f"Remote project: {context.require_project()}")
             typer.echo(f"Local project: {context.local_project}")
@@ -165,11 +172,14 @@ def init(
             typer.echo(f"Mapped project {chosen!r} to this clone ([projects.{chosen}] local_path).")
     else:
         secret = secret or generate_token()
-        settings = _load(ctx.obj["config"], {
-            **ctx.obj["overrides"],
-            "server": {"host": host, "port": port, "project": root},
-            "security": {"token": secret},
-        }, seen)
+        settings = _load(
+            ctx.obj["config"],
+            {
+                **ctx.obj["overrides"],
+                "server": {"host": host, "port": port, "project": root},
+                "security": {"token": secret},
+            },
+        )
     write_settings(target, settings)
     typer.secho(f"Wrote {target}", fg=typer.colors.GREEN)
     typer.echo("Use the same token on both machines (POSIX shell):")
@@ -179,13 +189,9 @@ def init(
     typer.echo(f"  $env:RCA_TOKEN = '{escaped}'")
 
 
-def _selected_command(ctx: typer.Context, remote_project: str | None, line: str) -> None:
+def _selected_command(ctx: typer.Context, line: str) -> None:
     settings = _load(ctx.obj["config"], ctx.obj["overrides"])
     with open_context(settings) as context:
-        if remote_project is not None:
-            deprecated("naming the remote project on a command", "rca --use PROJECT COMMAND")
-            if remote_project != context.require_project():
-                raise ConfigurationError(f"unknown remote project {remote_project!r}; use rca projects")
         context.registry.dispatch(line, context)
 
 
@@ -200,16 +206,11 @@ def _flags(**enabled: bool) -> list[str]:
     return [f"--{name.replace('_', '-')}" for name, on in enabled.items() if on]
 
 
-ProjectArgument = Annotated[
-    str | None, typer.Argument(help="Deprecated: use the global --use NAME.", show_default=False),
-]
-
-
 @app.command("info", cls=UniqueOptionsCommand)
 @handle_errors
 def info(ctx: typer.Context) -> None:
     """Show the connection, versions, project and whether the server's agent is ready."""
-    _selected_command(ctx, None, "/info")
+    _selected_command(ctx, "/info")
 
 
 @app.command("doctor", cls=UniqueOptionsCommand)
@@ -227,25 +228,24 @@ def doctor(
 @handle_errors
 def projects(ctx: typer.Context) -> None:
     """List the projects the server offers you and the local clone each is mapped to."""
-    _selected_command(ctx, None, "/projects")
+    _selected_command(ctx, "/projects")
 
 
 @app.command("use", cls=UniqueOptionsCommand)
 @handle_errors
 def use(ctx: typer.Context, project: Annotated[str | None, typer.Argument(help="Project name.")] = None) -> None:
     """Check that a project exists and which local clone it maps to. Other commands choose with `rca --use NAME`."""
-    _selected_command(ctx, None, join(["/use", *([project] if project else [])]))
+    _selected_command(ctx, join(["/use", *([project] if project else [])]))
 
 
 @app.command("status", cls=UniqueOptionsCommand)
 @handle_errors
 def status(
     ctx: typer.Context,
-    remote_project: ProjectArgument = None,
     untracked: Annotated[bool, typer.Option("--untracked/--no-untracked")] = True,
 ) -> None:
     """Show remote changes and whether each is already present locally."""
-    _selected_command(ctx, remote_project, join(["/status", *_flags(no_untracked=not untracked)]))
+    _selected_command(ctx, join(["/status", *_flags(no_untracked=not untracked)]))
 
 
 @app.command("run", cls=UniqueOptionsCommand)
@@ -261,7 +261,9 @@ def run_job(
     timeout: Annotated[int | None, typer.Option("--timeout")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
     allow_all: Annotated[bool, typer.Option("--allow-all", help="Allow all Copilot tools, paths and URLs.")] = False,
-    fusion_tier: Annotated[str | None, typer.Option("--fusion-tier", help="Fusion effort: standard, high or max.")] = None,
+    fusion_tier: Annotated[
+        str | None, typer.Option("--fusion-tier", help="Fusion effort: standard, high or max.")
+    ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     idempotency_key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
     poll: Annotated[bool, typer.Option("--poll", help="Poll for output instead of a live stream.")] = False,
@@ -271,27 +273,30 @@ def run_job(
     if task:
         args.extend(task)
     for option, value in (
-        ("--prompt", prompt), ("--agent", agent), ("--timeout", timeout), ("--model", model),
+        ("--prompt", prompt),
+        ("--agent", agent),
+        ("--timeout", timeout),
+        ("--model", model),
         ("--fusion-tier", fusion_tier),
         ("--idempotency-key", idempotency_key),
     ):
         if value is not None:
             args.extend((option, str(value)))
-    _selected_command(ctx, None, join([*args, *_flags(dry_run=dry_run, poll=poll, allow_all=allow_all)]))
+    _selected_command(ctx, join([*args, *_flags(dry_run=dry_run, poll=poll, allow_all=allow_all)]))
 
 
 @app.command("prompts", cls=UniqueOptionsCommand)
 @handle_errors
 def prompts(ctx: typer.Context) -> None:
     """List the task templates from the [prompts] section of your configuration."""
-    _selected_command(ctx, None, "/prompts")
+    _selected_command(ctx, "/prompts")
 
 
 @app.command("jobs", cls=UniqueOptionsCommand)
 @handle_errors
 def jobs(ctx: typer.Context, job_id: Annotated[str | None, typer.Argument(help="Show one job.")] = None) -> None:
     """List agent jobs, or show one job's details."""
-    _selected_command(ctx, None, join(["/jobs", *([job_id] if job_id else [])]))
+    _selected_command(ctx, join(["/jobs", *([job_id] if job_id else [])]))
 
 
 @app.command("logs", cls=UniqueOptionsCommand)
@@ -303,21 +308,20 @@ def logs(
     poll: Annotated[bool, typer.Option("--poll", help="With --follow: poll instead of a live stream.")] = False,
 ) -> None:
     """Replay a job's output."""
-    _selected_command(ctx, None, join(["/logs", job_id, *_flags(follow=follow, poll=poll)]))
+    _selected_command(ctx, join(["/logs", job_id, *_flags(follow=follow, poll=poll)]))
 
 
 @app.command("cancel", cls=UniqueOptionsCommand)
 @handle_errors
 def cancel(ctx: typer.Context, job_id: str) -> None:
     """Ask the server to stop a running job."""
-    _selected_command(ctx, None, join(["/cancel", job_id]))
+    _selected_command(ctx, join(["/cancel", job_id]))
 
 
 @app.command("pull", cls=UniqueOptionsCommand)
 @handle_errors
 def pull(
     ctx: typer.Context,
-    remote_project: ProjectArgument = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
     force: Annotated[bool, typer.Option("--force")] = False,
@@ -332,7 +336,7 @@ def pull(
     for name, value in (("--job", job), ("--to-branch", to_branch), ("--as-patch", as_patch)):
         if value is not None:
             flags.extend((name, str(value)))
-    _selected_command(ctx, remote_project, join(["/pull", *flags]))
+    _selected_command(ctx, join(["/pull", *flags]))
 
 
 @app.command("diff", cls=UniqueOptionsCommand)
@@ -340,12 +344,14 @@ def pull(
 def diff(
     ctx: typer.Context,
     path: Annotated[str | None, typer.Argument(help="Limit to one file or directory.")] = None,
-    remote: Annotated[bool, typer.Option("--remote", help="Show what the agent changed on the server instead.")] = False,
+    remote: Annotated[
+        bool, typer.Option("--remote", help="Show what the agent changed on the server instead.")
+    ] = False,
     untracked: Annotated[bool, typer.Option("--untracked/--no-untracked")] = True,
 ) -> None:
     """Show, before pulling, what `rca pull` would change in your LOCAL files."""
     flags = _flags(remote=remote, no_untracked=not untracked)
-    _selected_command(ctx, None, join(["/diff", *flags, *(["--", path] if path else [])]))
+    _selected_command(ctx, join(["/diff", *flags, *(["--", path] if path else [])]))
 
 
 @app.command("undo", cls=UniqueOptionsCommand)
@@ -357,7 +363,7 @@ def undo(
     force: Annotated[bool, typer.Option("--force")] = False,
 ) -> None:
     """Restore your LOCAL working tree to its state before the last pull."""
-    _selected_command(ctx, None, join(["/undo", *_flags(dry_run=dry_run, yes=yes, force=force)]))
+    _selected_command(ctx, join(["/undo", *_flags(dry_run=dry_run, yes=yes, force=force)]))
 
 
 @app.command("commit", cls=UniqueOptionsCommand)
@@ -380,7 +386,6 @@ def commit(
 def checkpoint(
     ctx: typer.Context,
     message: Annotated[str, typer.Option("--message", "-m", help="Commit message.")],
-    remote_project: ProjectArgument = None,
     author: Annotated[str | None, typer.Option("--author", help='Commit identity, "Name <email>".')] = None,
     no_verify: Annotated[bool, typer.Option("--no-verify", help="Skip the server's Git hooks.")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
@@ -391,60 +396,7 @@ def checkpoint(
         args.extend(("--author", author))
     if no_verify:
         args.append("--no-verify")
-    _selected_command(ctx, remote_project, join([*args, *_flags(yes=yes)]))
-
-
-# ------------------------------------------------------ deprecated and reserved
-# Hidden from --help. Each deprecated name dispatches the old slash command, so the registry prints
-# the one deprecation line and applies the same rewrite as in the shell.
-_ACCEPT_ANY_ARGS = {"allow_extra_args": True, "ignore_unknown_options": True}
-
-
-@app.command("fetch", hidden=True, cls=UniqueOptionsCommand)
-@handle_errors
-def fetch(
-    ctx: typer.Context,
-    remote_project: ProjectArgument = None,
-    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
-    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
-    force: Annotated[bool, typer.Option("--force")] = False,
-    skip_conflicts: Annotated[bool, typer.Option("--skip-conflicts")] = False,
-    untracked: Annotated[bool, typer.Option("--untracked/--no-untracked")] = True,
-) -> None:
-    """Deprecated: use `rca pull`."""
-    flags = _flags(dry_run=dry_run, yes=yes, force=force, skip_conflicts=skip_conflicts, no_untracked=not untracked)
-    _selected_command(ctx, remote_project, join(["/fetch", *flags]))
-
-
-@app.command("copilot", hidden=True, cls=UniqueOptionsCommand)
-@handle_errors
-def copilot(
-    ctx: typer.Context,
-    prompt: Annotated[str, typer.Option("--prompt")],
-    remote_project: Annotated[str | None, typer.Option("--project")] = None,
-    timeout: Annotated[int | None, typer.Option("--timeout")] = None,
-    model: Annotated[str | None, typer.Option("--model")] = None,
-    allow_all: Annotated[bool, typer.Option("--allow-all")] = False,
-    fusion_tier: Annotated[str | None, typer.Option("--fusion-tier")] = None,
-    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
-    idempotency_key: Annotated[str | None, typer.Option("--idempotency-key")] = None,
-) -> None:
-    """Deprecated: use `rca run --agent copilot`."""
-    args = ["/copilot", "--prompt", prompt]
-    for option, value in (
-        ("--timeout", timeout), ("--model", model), ("--fusion-tier", fusion_tier),
-        ("--idempotency-key", idempotency_key),
-    ):
-        if value is not None:
-            args.extend((option, str(value)))
-    _selected_command(ctx, remote_project, join([*args, *_flags(dry_run=dry_run, allow_all=allow_all)]))
-
-
-@app.command("job", hidden=True, cls=UniqueOptionsCommand)
-@handle_errors
-def job(ctx: typer.Context, job_id: str) -> None:
-    """Deprecated: use `rca logs ID --follow`."""
-    _selected_command(ctx, None, join(["/job", job_id]))
+    _selected_command(ctx, join([*args, *_flags(yes=yes)]))
 
 
 @app.command("config", cls=UniqueOptionsCommand)

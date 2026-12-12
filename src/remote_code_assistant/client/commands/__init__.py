@@ -17,23 +17,27 @@ from remote_code_assistant.client.commands.status import Status
 from remote_code_assistant.client.commands.undo import Undo
 from remote_code_assistant.client.commands.use import Use
 
-# Removed in 4.0. Each prints one deprecation line and runs its replacement.
-DEPRECATED_ALIASES = (
-    Alias("/fetch", "/pull", "/pull"),
-    Alias("/copilot", "/run", "/run --agent copilot", before=("--agent", "copilot")),
-    Alias("/job", "/logs", "/logs <id> --follow", after=("--follow",)),
-    Alias("/cd", "/use", "/use"),
-)
-
 
 def default_registry() -> CommandRegistry:
     return CommandRegistry(
         [
-            Help(), Info(), Doctor(), Use(), Exit(),
-            Projects(), Status(), Jobs(), Logs(),
-            Run(), Prompts(), Cancel(),
-            Pull(), Diff(), Undo(), Commit(),
+            Help(),
+            Info(),
+            Doctor(),
+            Use(),
+            Exit(),
+            Projects(),
+            Status(),
+            Jobs(),
+            Logs(),
+            Run(),
+            Prompts(),
+            Cancel(),
+            Pull(),
+            Diff(),
+            Undo(),
+            Commit(),
             Checkpoint(),
         ],
-        [*DEPRECATED_ALIASES, Alias("/quit", "/exit", "/exit", deprecated=False)],
+        [Alias("/quit", "/exit")],
     )

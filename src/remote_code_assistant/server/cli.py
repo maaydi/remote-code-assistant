@@ -8,8 +8,8 @@ from typing import Annotated
 
 import typer
 
-from remote_code_assistant.cli.common import handle_errors, report_deprecations, warn
-from remote_code_assistant.config import load_settings
+from remote_code_assistant.cli.common import handle_errors, warn
+from remote_code_assistant.config import AgentConfig, load_settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.agents import AgentRegistry, create_agent_instance
 from remote_code_assistant.server.api import create_app
@@ -32,8 +32,6 @@ def server(
     max_request_bytes: Annotated[int | None, typer.Option()] = None,
     max_file_bytes: Annotated[int | None, typer.Option()] = None,
     max_total_bytes: Annotated[int | None, typer.Option()] = None,
-    copilot_runtime: Annotated[str | None, typer.Option("--copilot-runtime", help="docker (default) or host (no isolation).")] = None,
-    copilot_executable: Annotated[str | None, typer.Option("--copilot-executable", help="Host Copilot native executable.")] = None,
     log_level: Annotated[str, typer.Option()] = "info",
     state_dir: Annotated[Path | None, typer.Option("--state-dir", help="Where jobs and the audit log are kept.")] = None,
     tokens_file: Annotated[Path | None, typer.Option("--tokens-file", help="Named, scoped tokens (see rca token).")] = None,
@@ -48,15 +46,13 @@ def server(
             "max_total_bytes": max_total_bytes, "state_dir": state_dir,
         },
         "security": {"token": token if token is not None else inherited_token, "tokens_file": tokens_file},
-        "copilot": {"runtime": copilot_runtime, "executable": copilot_executable},
     })
-    report_deprecations(settings)
 
     def app_factory(services, secret, *, max_request_bytes, tls, ops):
         """``services`` maps each project's name to its snapshot service."""
         slots = JobSlots(settings.execution.max_concurrent_jobs)
         configs = [config for config in settings.agents if config.enabled]
-        agent_settings = {config.name: config.execution_settings(settings.copilot) for config in configs}
+        agent_settings = {config.name: config.execution_settings() for config in configs}
         agent_tokens = {}
         for name, execution in agent_settings.items():
             variable = "COPILOT_GITHUB_TOKEN" if name == "copilot" else f"{name.upper()}_TOKEN"
@@ -96,7 +92,8 @@ def server(
                     store=ops.stores.get(name), notifier=ops.notifiers.get(name), name=name, slots=slots,
                     registry=registry, agent_settings=agent_settings, agent_tokens=agent_tokens,
                 )
-            runtimes.append(ProjectRuntime(name, service, jobs, settings.copilot, tuple(settings.agents)))
+            fallback = jobs.settings if jobs is not None else AgentConfig(name="copilot", enabled=False)
+            runtimes.append(ProjectRuntime(name, service, jobs, fallback, tuple(settings.agents)))
         return create_app(
             ProjectRegistry(runtimes), secret, max_request_bytes=max_request_bytes, tls=tls,
             tokens=ops.tokens, audit=ops.audit, rate_limit_per_minute=ops.rate_limit_per_minute,
