@@ -4,13 +4,12 @@ import json
 import time
 
 import pytest
-from conftest import TOKEN, FakeAgent, make_service
+from conftest import TOKEN, FakeAgent, copilot_agent_config, make_service
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient, StreamEvent, parse_events
-from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import AuthenticationError, ServerNotFoundError, ServerUnavailableError
 from remote_code_assistant.models import ClientMetadata, JobLogs
 from remote_code_assistant.server.api import create_app
@@ -42,7 +41,7 @@ def wait_final(api, job_id):
 @pytest.fixture
 def served(repo):
     service = make_service(repo)
-    manager = JobManager(service, FakeAgent(repo), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(service, FakeAgent(repo), copilot_agent_config(enabled=True), "REDACTED")
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         yield api, repo
 

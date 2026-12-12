@@ -12,11 +12,6 @@ import pytest
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "remote_code_assistant"
 SCANNED = ("cli", "client", "server", "sync", "domain", "security", "git", "config")
-# Legacy configuration is the documented exception (it names the old keys on purpose).
-EXEMPT = {"config/legacy.py", "config/loader.py", "server/runtime.py"}
-# The deprecated names themselves legitimately appear where the aliases are declared.
-DEPRECATION_SITES = {"client/commands/__init__.py", "cli/main.py", "client/commands/help.py"}
-
 RETIRED = re.compile(r"\b(producer|consumer|change[ -]?sets?)\b", re.IGNORECASE)
 FETCH = re.compile(r"\bfetch(ed|es|ing)?\b", re.IGNORECASE)
 
@@ -42,11 +37,9 @@ def files():
 
 @pytest.mark.parametrize("name, path", list(files()), ids=lambda value: value if isinstance(value, str) else "")
 def test_no_retired_words_in_user_visible_strings(name, path):
-    if name in EXEMPT:
-        pytest.skip("documented legacy-configuration exception")
     offenders = [(line, text) for line, text in literals(path) if RETIRED.search(text)]
     assert not offenders, offenders
-    if name not in DEPRECATION_SITES and not name.startswith("sync/") and name != "git/cmd.py":
+    if not name.startswith("sync/") and name != "git/cmd.py":
         # ``git fetch`` is a real Git command in git/ and sync/; elsewhere "fetch" is the retired verb.
         offenders = [(line, text) for line, text in literals(path) if FETCH.search(text)]
         assert not offenders, offenders

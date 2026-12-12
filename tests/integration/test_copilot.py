@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from urllib.parse import quote
 
 import pytest
-from conftest import TOKEN, FakeAgent, make_service
+from conftest import TOKEN, FakeAgent, copilot_agent_config, make_service
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -16,7 +16,6 @@ from remote_code_assistant.cli.main import app
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
-from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.enums import FusionTier
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import ClientMetadata
@@ -67,7 +66,7 @@ def wait_job(api, job_id):
 def test_job_idempotency_output_redaction_and_snapshot(repo, exit_code, expected):
     service = make_service(repo)
     agent = FakeAgent(repo, code=exit_code)
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     manager = JobManager(service, agent, settings, "REDACTED")
     request = {"project": repo.name, "prompt": "make changes", "idempotency_key": "one"}
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
@@ -111,7 +110,7 @@ def test_agent_output_redacts_literal_token_but_not_encoded_form(repo):
             return self.process
 
     service = make_service(repo)
-    manager = JobManager(service, EchoAgent(repo), CopilotSettings(enabled=True), token)
+    manager = JobManager(service, EchoAgent(repo), copilot_agent_config(enabled=True), token)
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         response = api.post(
             "/api/v1/agents/copilot/execute", headers=AUTH,
@@ -130,7 +129,7 @@ def test_agent_output_redacts_literal_token_but_not_encoded_form(repo):
 def test_cancel_and_timeout_stop_execution(repo, cancel):
     service = make_service(repo)
     agent = FakeAgent(repo, delay=20)
-    settings = CopilotSettings(enabled=True, timeout=1)
+    settings = copilot_agent_config(enabled=True, timeout=1)
     manager = JobManager(service, agent, settings, "dummy-token")
     request = {"project": repo.name, "prompt": "test", "idempotency_key": "slow"}
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
@@ -153,7 +152,7 @@ def test_cancel_and_timeout_stop_execution(repo, cancel):
 def test_dry_run_does_not_start_agent(repo):
     service = make_service(repo)
     agent = FakeAgent(repo)
-    manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
+    manager = JobManager(service, agent, copilot_agent_config(enabled=True), None)
     request = {"project": repo.name, "prompt": "test", "idempotency_key": "dry", "dry_run": True}
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         job_id = api.post("/api/v1/agents/copilot/execute", headers=AUTH, json=request).json()["id"]
@@ -163,7 +162,7 @@ def test_dry_run_does_not_start_agent(repo):
 
 def test_token_requirement_is_not_removed_for_docker_jobs(repo):
     service = make_service(repo)
-    manager = JobManager(service, FakeAgent(repo), CopilotSettings(enabled=True), None)
+    manager = JobManager(service, FakeAgent(repo), copilot_agent_config(enabled=True), None)
     request = {"project": repo.name, "prompt": "test", "idempotency_key": "no-token"}
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         response = api.post("/api/v1/agents/copilot/execute", headers=AUTH, json=request)
@@ -191,7 +190,7 @@ def test_host_jobs_use_existing_profile_and_live_repository(repo, tmp_path, monk
     monkeypatch.setenv("GIT_SYNC_TOKEN", TOKEN)
     for name in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.delenv(name, raising=False)
-    settings = CopilotSettings(enabled=True, runtime="host", timeout=2)
+    settings = copilot_agent_config(enabled=True, runtime="host", timeout=2)
     runtime = FakeHostRuntime(repo, settings, delay=delay)
     service = make_service(repo)
     manager = JobManager(service, CopilotAgent(runtime, settings), settings, None)
@@ -236,25 +235,25 @@ def test_host_inspection_and_runtime_selection(repo, monkeypatch):
         return subprocess.CompletedProcess(command, 0, stdout="fake help", stderr="")
 
     monkeypatch.setattr(subprocess, "run", inspect)
-    settings = CopilotSettings(runtime="host", executable="custom-copilot")
+    settings = copilot_agent_config(runtime="host", executable="custom-copilot")
     runtime = create_runtime(repo, settings)
     assert isinstance(runtime, HostRuntime)
     assert not runtime.requires_token
     assert runtime.inspect() == ("fake help", "fake help")
     assert [command[1] for command, _ in inspected] == ["--version", "--help"]
     assert all(kwargs["cwd"] == repo for _, kwargs in inspected)
-    assert isinstance(create_runtime(repo, CopilotSettings()), DockerRuntime)
+    assert isinstance(create_runtime(repo, copilot_agent_config()), DockerRuntime)
 
 
 def test_missing_host_executable_fails_explicitly(repo, monkeypatch):
     monkeypatch.setattr("remote_code_assistant.server.runtime.shutil.which", lambda executable: None)
     with pytest.raises(ConfigurationError, match="host Copilot CLI was not found"):
-        HostRuntime(repo, CopilotSettings(runtime="host")).inspect()
+        HostRuntime(repo, copilot_agent_config(runtime="host")).inspect()
 
 
 def test_host_runtime_passes_provider_specific_token_without_copilot_credentials(repo, monkeypatch):
     monkeypatch.delenv("COPILOT_GITHUB_TOKEN", raising=False)
-    runtime = create_runtime(repo, CopilotSettings(runtime="host"), token_env="CLAUDE_TOKEN")
+    runtime = create_runtime(repo, copilot_agent_config(runtime="host"), token_env="CLAUDE_TOKEN")
     runtime.executable = sys.executable
     process = runtime.start(
         "b" * 32,
@@ -270,7 +269,7 @@ def test_host_runtime_passes_provider_specific_token_without_copilot_credentials
 
 
 def test_host_cancellation_stops_child_processes(repo):
-    runtime = HostRuntime(repo, CopilotSettings(runtime="host"))
+    runtime = HostRuntime(repo, copilot_agent_config(runtime="host"))
     runtime.executable = sys.executable
     child = (
         "import pathlib,time; pathlib.Path('child.ready').write_text('ready'); "
@@ -304,18 +303,18 @@ def test_host_cancellation_stops_child_processes(repo):
 def test_host_windows_shell_wrappers_are_rejected(repo, monkeypatch):
     monkeypatch.setattr("remote_code_assistant.server.runtime.shutil.which", lambda executable: r"C:\npm\copilot.cmd")
     with pytest.raises(ConfigurationError, match="native copilot.exe"):
-        HostRuntime(repo, CopilotSettings(runtime="host")).inspect()
+        HostRuntime(repo, copilot_agent_config(runtime="host")).inspect()
 
 
-@pytest.mark.parametrize("command", ["run", "copilot"])
 @pytest.mark.parametrize("options,expected", [
     ([], (None, False, None)),
-    (["--model", "fusion", "--allow-all", "--fusion-tier", "high"], ("fusion", True, FusionTier.HIGH)),
+    (["--agent", "copilot", "--model", "fusion", "--allow-all", "--fusion-tier", "high"],
+     ("fusion", True, FusionTier.HIGH)),
 ])
-def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch, command, options, expected):
+def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch, options, expected):
     service = make_service(repo)
     agent = FakeAgent(repo)
-    manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
+    manager = JobManager(service, agent, copilot_agent_config(enabled=True), None)
     server_app = create_app(service, TOKEN, jobs=manager)
     bodies = []
 
@@ -335,7 +334,7 @@ def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch, command, opt
 
         monkeypatch.setattr("remote_code_assistant.cli.main.open_context", fake_context)
         result = CliRunner().invoke(app, [
-            command, "--prompt", 'Quoted "task"\nsecond line', "--dry-run", *options,
+            "run", "--prompt", 'Quoted "task"\nsecond line', "--dry-run", *options,
         ])
         assert result.exit_code == 0, result.output
         assert "Dry run:" in result.output
@@ -351,7 +350,7 @@ def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch, command, opt
 def test_api_rejects_invalid_fusion_tiers_before_starting_a_job(repo):
     service = make_service(repo)
     agent = FakeAgent(repo)
-    manager = JobManager(service, agent, CopilotSettings(enabled=True), None)
+    manager = JobManager(service, agent, copilot_agent_config(enabled=True), None)
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         for options in (
             {"model": "fusion", "fusion_tier": "invalid"},
@@ -374,7 +373,7 @@ def test_cli_capabilities_and_arguments_are_checked(repo):
                 "--no-auto-update --secret-env-vars --stream"
             )
 
-    agent = CopilotAgent(Runtime(), CopilotSettings())
+    agent = CopilotAgent(Runtime(), copilot_agent_config())
     _, args = agent.prepare('one"; dangerous command', None)
     assert '--prompt=one"; dangerous command' in args
     assert "--allow-tool=write" in args
@@ -395,7 +394,7 @@ def test_allow_all_replaces_allowlist_and_passes_fusion_tier(repo, tier):
                 "--no-auto-update --secret-env-vars --stream --model --fusion-tier"
             )
 
-    agent = CopilotAgent(Runtime(), CopilotSettings(allowed_tools=""))
+    agent = CopilotAgent(Runtime(), copilot_agent_config(allowed_tools=""))
     _, args = agent.prepare("task", "fusion", allow_all=True, fusion_tier=tier)
     assert "--allow-all" in args
     assert "--model=fusion" in args and f"--fusion-tier={tier}" in args
@@ -403,7 +402,7 @@ def test_allow_all_replaces_allowlist_and_passes_fusion_tier(repo, tier):
 
 
 def test_workspace_conflicts_do_not_overwrite_project(repo, monkeypatch):
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     runtime = DockerRuntime(repo, settings)
     runtime.docker_env = os.environ.copy()
     captured = []
@@ -439,7 +438,7 @@ def test_workspace_rejects_hardlinked_project_files(repo, tmp_path):
         os.link(original, path)
     except OSError:
         pytest.skip("hard links are unavailable")
-    runtime = DockerRuntime(repo, CopilotSettings(enabled=True))
+    runtime = DockerRuntime(repo, copilot_agent_config(enabled=True))
     runtime.docker_env = os.environ.copy()
     with pytest.raises(ConfigurationError, match="hard-linked"):
         runtime.start("b" * 32, ["--prompt=test"], "dummy-token", threading.Event())
@@ -448,14 +447,14 @@ def test_workspace_rejects_hardlinked_project_files(repo, tmp_path):
 
 def test_workspace_rejects_server_credentials(repo):
     (repo / "secret.txt").write_text("server-secret-value")
-    runtime = DockerRuntime(repo, CopilotSettings(enabled=True), forbidden_secrets=("server-secret-value",))
+    runtime = DockerRuntime(repo, copilot_agent_config(enabled=True), forbidden_secrets=("server-secret-value",))
     runtime.docker_env = os.environ.copy()
     with pytest.raises(ConfigurationError, match="contains a server credential"):
         runtime.start("c" * 32, ["--prompt=test"], "dummy-token", threading.Event())
 
 
 def test_workspace_scan_fails_on_unreadable_directory(repo, monkeypatch):
-    runtime = DockerRuntime(repo, CopilotSettings(enabled=True))
+    runtime = DockerRuntime(repo, copilot_agent_config(enabled=True))
 
     def broken_walk(root, *, followlinks, onerror):
         onerror(PermissionError("unreadable directory"))
@@ -473,7 +472,7 @@ def test_workspace_rejects_external_git_metadata(repo, tmp_path):
         ["git", "-C", str(repo), "worktree", "add", "-b", "agent-test", str(worktree)],
         check=True, capture_output=True,
     )
-    runtime = DockerRuntime(worktree, CopilotSettings(enabled=True))
+    runtime = DockerRuntime(worktree, copilot_agent_config(enabled=True))
     runtime.docker_env = os.environ.copy()
     with pytest.raises(ConfigurationError, match="Git metadata inside"):
         runtime.start("d" * 32, ["--prompt=test"], "dummy-token", threading.Event())
@@ -482,7 +481,7 @@ def test_workspace_rejects_external_git_metadata(repo, tmp_path):
 def test_remote_docker_daemon_is_rejected(repo, monkeypatch):
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     monkeypatch.setenv("DOCKER_HOST", "tcp://example.test:2375")
-    runtime = DockerRuntime(repo, CopilotSettings(enabled=True))
+    runtime = DockerRuntime(repo, copilot_agent_config(enabled=True))
     with pytest.raises(ConfigurationError, match="local Docker daemon"):
         runtime.inspect()
 
@@ -490,7 +489,7 @@ def test_remote_docker_daemon_is_rejected(repo, monkeypatch):
 @pytest.mark.skipif(os.environ.get("RCA_DOCKER_TESTS") != "1", reason="requires built rca-copilot image")
 def test_real_copilot_cli_dry_run(repo):
     service = make_service(repo)
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     manager = JobManager(service, CopilotAgent(DockerRuntime(repo, settings), settings), settings, None)
     request = {"project": repo.name, "prompt": "not executed", "idempotency_key": "real-dry", "dry_run": True}
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
@@ -524,7 +523,7 @@ def test_real_docker_isolates_workspace_and_applies_only_git_visible_changes(rep
     try:
         (repo / ".gitignore").write_text("*.log\n")
         service = make_service(repo)
-        settings = CopilotSettings(enabled=True, image=tag)
+        settings = copilot_agent_config(enabled=True, image=tag)
         runtime = DockerRuntime(repo, settings)
         manager = JobManager(service, CopilotAgent(runtime, settings), settings, "dummy-token")
         request = {"project": repo.name, "prompt": "test", "idempotency_key": "docker"}

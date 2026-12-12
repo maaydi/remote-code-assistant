@@ -108,19 +108,17 @@ def test_help_groups_commands_in_documented_order_and_hides_aliases(context, cap
         assert f"  {hidden}" not in out
 
 
-def test_help_all_lists_deprecated_aliases(context, capsys):
+def test_help_all_does_not_list_removed_aliases(context, capsys):
     run_line(context, "/help --all")
     out = capsys.readouterr().out
-    assert "Deprecated (removed in 4.0)" in out
-    assert "/fetch -> /pull" in out and "/copilot -> /run --agent copilot" in out
-    assert "/job -> /logs <id> --follow" in out and "/cd -> /use" in out
-    assert "Reserved" not in out
+    assert "deprecated" not in out.lower()
+    assert {alias.name for alias in context.registry.aliases} == {"/quit"}
+    assert all(f"{name} ->" not in out for name in ("/fetch", "/copilot", "/job", "/cd"))
 
 
-def test_help_for_a_deprecated_name_points_to_the_replacement(context, capsys):
-    run_line(context, "/help fetch")
-    out = capsys.readouterr().out
-    assert "/fetch is deprecated" in out and "use /pull" in out and "/pull [--job id]" in out
+def test_help_for_a_removed_name_is_unknown(context):
+    with pytest.raises(ConfigurationError, match="unknown command: /fetch"):
+        run_line(context, "/help fetch")
 
 
 def test_completion_offers_only_current_commands(context):
@@ -132,58 +130,17 @@ def test_completion_offers_only_current_commands(context):
 def test_registry_rejects_duplicates_and_dangling_aliases():
     registry = default_registry()
     with pytest.raises(ValueError, match="duplicate"):
-        registry.register_alias(Alias("/pull", "/status", "x"))
+        registry.register_alias(Alias("/pull", "/status", before=("x",)))
     with pytest.raises(ValueError, match="unknown command"):
-        registry.register_alias(Alias("/old", "/nope", "x"))
+        registry.register_alias(Alias("/old", "/nope", before=("x",)))
     with pytest.raises(ValueError, match="invalid slash command"):
-        CommandRegistry(aliases=[Alias("old", "/pull", "x")])
+        CommandRegistry(aliases=[Alias("old", "/pull", before=("x",))])
 
 
-# ----------------------------------------------------------- deprecated aliases
-def test_fetch_is_pull_plus_one_deprecation_line(session, capsys):
-    run_line(session, "/fetch --dry-run")
-    captured = capsys.readouterr()
-    assert captured.err.count("/fetch is deprecated; use /pull") == 1
-    assert "no pending changes" in captured.out
-    run_line(session, "/pull --dry-run")
-    assert "deprecated" not in capsys.readouterr().err
-
-
-def test_copilot_is_run_with_the_copilot_agent(session, repo, monkeypatch, capsys):
-    started = []
-    monkeypatch.setattr(session.connection, "start_job", lambda agent, request: started.append((agent, request)) or finished_job(repo))
-    monkeypatch.setattr(session.connection, "job_logs", lambda job_id, offset: JobLogs(lines=[], next_offset=0, status="completed"))
-    monkeypatch.setattr(session.connection, "job", lambda job_id: finished_job(repo))
-    run_line(session, '/copilot --prompt "do it" --dry-run')
-    captured = capsys.readouterr()
-    assert [(agent, request.prompt, request.dry_run) for agent, request in started] == [("copilot", "do it", True)]
-    assert captured.err.count("/copilot is deprecated; use /run --agent copilot") == 1
-
-
-def test_job_is_logs_follow(session, repo, monkeypatch, capsys):
-    offsets = []
-    monkeypatch.setattr(session.connection, "job_logs", lambda job_id, offset: offsets.append(offset) or JobLogs(
-        lines=["hello\n"], next_offset=6, status="completed",
-    ))
-    monkeypatch.setattr(session.connection, "job", lambda job_id: finished_job(repo))
-    run_line(session, f"/job {JOB_ID}")
-    captured = capsys.readouterr()
-    assert offsets == [0] and "hello" in captured.out
-    assert captured.err.count("/job is deprecated; use /logs <id> --follow") == 1
-
-
-@pytest.mark.parametrize("line", ["/cd", "/cd ../other", '/cd "my app"'])
-def test_cd_is_use_and_never_changes_the_session(session, repo, capsys, line):
-    if line == "/cd":
+@pytest.mark.parametrize("line", ["/fetch --dry-run", "/copilot --prompt task", f"/job {JOB_ID}", "/cd"])
+def test_removed_command_aliases_are_unknown(session, line):
+    with pytest.raises(ConfigurationError, match="unknown command"):
         run_line(session, line)
-        captured = capsys.readouterr()
-        assert "using project" in captured.out
-    else:
-        with pytest.raises(ConfigurationError, match="unknown project"):
-            run_line(session, line)
-        captured = capsys.readouterr()
-    assert captured.err.count("/cd is deprecated; use /use") == 1
-    assert session.project == repo.name and session.local_project == repo
 
 
 def test_quit_is_a_silent_synonym_of_exit(context, capsys):

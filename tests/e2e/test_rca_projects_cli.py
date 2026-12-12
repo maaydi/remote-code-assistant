@@ -4,12 +4,12 @@ import json
 import tomllib
 
 import pytest
-from conftest import TOKEN, FakeAgent, make_repo_pair, make_service, tree_snapshot, write
+from conftest import TOKEN, FakeAgent, copilot_agent_config, make_repo_pair, make_service, tree_snapshot, write
 from fastapi.testclient import TestClient
 from test_rca_cli import runner, serving
 
 from remote_code_assistant.cli.main import app
-from remote_code_assistant.config import CopilotSettings, load_settings
+from remote_code_assistant.config import load_settings
 from remote_code_assistant.server.api import create_app
 from remote_code_assistant.server.projects import ProjectRegistry, ProjectRuntime
 
@@ -18,9 +18,9 @@ from remote_code_assistant.server.projects import ProjectRegistry, ProjectRuntim
 def two_projects(tmp_path):
     """``({name: (server clone, local clone)}, url)`` for a live server with projects alpha and beta."""
     pairs = {name: make_repo_pair(tmp_path, name) for name in ("alpha", "beta")}
-    registry = ProjectRegistry([
-        ProjectRuntime(name, make_service(remote), None, CopilotSettings()) for name, (remote, _) in pairs.items()
-    ])
+    registry = ProjectRegistry(
+        [ProjectRuntime(name, make_service(remote), None, copilot_agent_config()) for name, (remote, _) in pairs.items()]
+    )
     with serving(create_app(registry, TOKEN)) as url:
         yield pairs, url
 
@@ -112,9 +112,20 @@ def test_init_with_several_projects_maps_this_clone_and_stores_no_use(two_projec
     pairs, url = two_projects
     monkeypatch.chdir(pairs["beta"][1])
     target = tmp_path / "written.toml"
-    result = runner.invoke(app, [
-        "--use", "beta", "init", "--path", str(target), "--server-url", url, "--token", TOKEN,
-    ])
+    result = runner.invoke(
+        app,
+        [
+            "--use",
+            "beta",
+            "init",
+            "--path",
+            str(target),
+            "--server-url",
+            url,
+            "--token",
+            TOKEN,
+        ],
+    )
     assert result.exit_code == 0, result.output
     assert "Mapped project 'beta' to this clone" in result.output
     written = tomllib.loads(target.read_text())
@@ -140,7 +151,7 @@ def test_server_startup_routes_cli_agent_selection_in_multiple_projects(tmp_path
         + "".join(f'[projects.{name}]\npath = "{remote.as_posix()}"\n' for name, (remote, _) in pairs.items())
         + '[agents.copilot]\nruntime = "docker"\n'
         + '[agents.claude]\nruntime = "docker"\nexecutable = "claude"\ntimeout = 30\nmax_timeout = 60\n'
-        + '[agents.gemini]\nenabled = false\n'
+        + "[agents.gemini]\nenabled = false\n"
     )
     adapters = []
     executions = []
@@ -166,10 +177,20 @@ def test_server_startup_routes_cli_agent_selection_in_multiple_projects(tmp_path
             assert all(agent.calls == 0 for agent in adapters)
         with serving(api) as url:
             local = pairs["beta"][1]
-            result = runner.invoke(app, [
-                *options(local, url), "--use", "beta", "run", "task",
-                "--agent", "claude", "--dry-run", "--poll",
-            ])
+            result = runner.invoke(
+                app,
+                [
+                    *options(local, url),
+                    "--use",
+                    "beta",
+                    "run",
+                    "task",
+                    "--agent",
+                    "claude",
+                    "--dry-run",
+                    "--poll",
+                ],
+            )
             assert result.exit_code == 0, result.output
             assert "agent=claude" in result.output and "completed" in result.output
             registry = api.state.registry
@@ -182,7 +203,10 @@ def test_server_startup_routes_cli_agent_selection_in_multiple_projects(tmp_path
     assert result.exit_code == 0, result.output
     assert len(executions) == 4
     assert [(executable, timeout) for _, executable, timeout in executions] == [
-        ("copilot", 1800), ("claude", 30), ("copilot", 1800), ("claude", 30),
+        ("copilot", 1800),
+        ("claude", 30),
+        ("copilot", 1800),
+        ("claude", 30),
     ]
 
 
@@ -192,4 +216,6 @@ def test_server_rejects_an_enabled_provider_without_an_adapter(repo, tmp_path, m
     monkeypatch.setattr("remote_code_assistant.server.cli.create_runtime", lambda *args, **kwargs: object())
     result = runner.invoke(app, ["--config", str(config), "server", "--project", str(repo)])
     assert result.exit_code == 2, result.output
-    assert "Unknown agent type: unknown" in result.output
+    # The configuration is rejected before startup: a host-runtime agent requires
+    # at least one docker-runtime agent to serve jobs (host edits in place, no isolation).
+    assert "unknown requires at least one docker-runtime agent" in result.output

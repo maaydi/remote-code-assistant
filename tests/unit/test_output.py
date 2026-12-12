@@ -5,7 +5,7 @@ import pytest
 import typer
 
 from remote_code_assistant.cli import output
-from remote_code_assistant.cli.common import deprecated, error, warn
+from remote_code_assistant.cli.common import error, warn
 
 ESCAPE = "\x1b["
 
@@ -42,11 +42,10 @@ def test_no_color_disables_every_escape_code_even_on_a_terminal(monkeypatch, val
     output.secho("bold", bold=True, dim=True)
     error("bad")
     warn("careful")
-    deprecated("/old", "/new")
     text = terminal.getvalue()
     assert ESCAPE not in text
     assert "[remote] hello" in text and "[local] done" in text
-    assert "Error: bad" in text and "Warning: careful" in text and "/old is deprecated; use /new" in text
+    assert "Error: bad" in text and "Warning: careful" in text
 
 
 def test_empty_no_color_is_ignored(monkeypatch):
@@ -60,17 +59,10 @@ def test_no_escape_codes_when_not_a_terminal(capsys, monkeypatch):
     monkeypatch.delenv("NO_COLOR", raising=False)
     output.say(output.REMOTE, "hello", fg=typer.colors.GREEN)
     error("bad")
-    deprecated("/old", "/new")
     captured = capsys.readouterr()
     assert ESCAPE not in captured.out + captured.err
     assert captured.out == "[remote] hello\n"
-    assert captured.err == "Error: bad\n/old is deprecated; use /new\n"
-
-
-def test_deprecation_goes_to_stderr_so_scripts_can_parse_stdout(capsys):
-    deprecated("/fetch", "/pull")
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == "/fetch is deprecated; use /pull\n"
+    assert captured.err == "Error: bad\n"
 
 
 def test_confirm_defaults_to_no_and_shows_the_question(monkeypatch, capsys):

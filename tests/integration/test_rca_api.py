@@ -1,5 +1,5 @@
 import pytest
-from conftest import TOKEN, git, make_service, write
+from conftest import TOKEN, copilot_agent_config, git, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant import __version__
@@ -79,26 +79,26 @@ def _commit_body(api, repo, **extra):
     }
 
 
-def test_commit_rejects_changes_that_differ_from_the_fetched_snapshot(repo):
+def test_checkpoint_rejects_changes_that_differ_from_the_fetched_snapshot(repo):
     write(repo, "a.txt", "fetched")
     with TestClient(create_app(make_service(repo), TOKEN)) as api:
         body = _commit_body(api, repo)
         write(repo, "a.txt", "changed after fetch")
-        response = api.post("/api/v1/commit", headers=AUTH, json=body)
+        response = api.post("/api/v1/checkpoint", headers=AUTH, json=body)
         assert response.status_code == 409
         assert "run /pull again" in response.json()["detail"]
         assert git(repo, "status", "--porcelain") == "?? a.txt\n"
 
 
-def test_commit_uses_requested_author_identity(repo):
+def test_checkpoint_uses_requested_author_identity(repo):
     git(repo, "config", "--unset", "user.name")
     git(repo, "config", "--unset", "user.email")
     write(repo, "a.txt", "fetched")
     with TestClient(create_app(make_service(repo), TOKEN)) as api:
-        invalid = api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo, author="no email"))
+        invalid = api.post("/api/v1/checkpoint", headers=AUTH, json=_commit_body(api, repo, author="no email"))
         assert invalid.status_code == 400
         response = api.post(
-            "/api/v1/commit", headers=AUTH, json=_commit_body(api, repo, author="Remote Bot <bot@example.com>"),
+            "/api/v1/checkpoint", headers=AUTH, json=_commit_body(api, repo, author="Remote Bot <bot@example.com>"),
         )
         assert response.status_code == 200, response.text
         assert response.json()["files"] == 1
@@ -107,24 +107,29 @@ def test_commit_uses_requested_author_identity(repo):
         )
 
 
-def test_commit_is_rejected_while_copilot_job_is_running(repo):
+def test_checkpoint_is_rejected_while_agent_job_is_running(repo):
     from conftest import FakeAgent
 
-    from remote_code_assistant.config import CopilotSettings
     from remote_code_assistant.models import AgentRequest, JobResponse
     from remote_code_assistant.server.jobs import JobManager, _Job
 
     write(repo, "a.txt", "fetched")
     service = make_service(repo)
-    jobs = JobManager(service, FakeAgent(repo), CopilotSettings(enabled=True), None)
+    jobs = JobManager(service, FakeAgent(repo), copilot_agent_config(enabled=True), None)
     request = AgentRequest(project=repo.name, prompt="task", idempotency_key="key")
     jobs.jobs["running"] = _Job(request, JobResponse(id="running", project=repo.name, status="running"))
     with TestClient(create_app(service, TOKEN, jobs=jobs)) as api:
-        response = api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo))
+        response = api.post("/api/v1/checkpoint", headers=AUTH, json=_commit_body(api, repo))
         assert response.status_code == 409
         assert "agent job is running" in response.json()["detail"]
         jobs.jobs["running"].response.status = "completed"
-        assert api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo)).status_code == 200
+        assert api.post("/api/v1/checkpoint", headers=AUTH, json=_commit_body(api, repo)).status_code == 200
+
+
+def test_remote_commit_api_path_is_removed(repo):
+    with TestClient(create_app(make_service(repo), TOKEN)) as api:
+        response = api.post("/api/v1/commit", headers=AUTH, json={})
+        assert response.status_code == 404
 
 
 def test_job_manager_is_shut_down_when_the_server_stops(repo):

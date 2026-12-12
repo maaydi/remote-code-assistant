@@ -5,14 +5,14 @@ from contextlib import suppress
 
 import httpx
 import pytest
-from conftest import TOKEN, make_repo_pair, make_service, write
+from conftest import TOKEN, copilot_agent_config, make_repo_pair, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.client.doctor import run_checks
 from remote_code_assistant.client.http import HttpClient
 from remote_code_assistant.client.projects import choose_project, local_mappings
 from remote_code_assistant.client.shell import open_context
-from remote_code_assistant.config import CopilotSettings, Settings
+from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import ClientMetadata
 from remote_code_assistant.server.api import create_app
@@ -24,7 +24,7 @@ def world(tmp_path):
     """Two projects: ``{name: (server clone, local clone)}`` and a server exposing both."""
     pairs = {name: make_repo_pair(tmp_path, name) for name in ("alpha", "beta")}
     registry = ProjectRegistry([
-        ProjectRuntime(name, make_service(remote), None, CopilotSettings()) for name, (remote, _) in pairs.items()
+        ProjectRuntime(name, make_service(remote), None, copilot_agent_config()) for name, (remote, _) in pairs.items()
     ])
     return pairs, create_app(registry, TOKEN)
 

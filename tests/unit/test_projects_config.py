@@ -5,7 +5,14 @@ from pathlib import Path
 import pytest
 from conftest import init_repo
 
-from remote_code_assistant.config import ProjectSettings, Settings, check_project_name, load_settings, write_settings
+from remote_code_assistant.config import (
+    AgentConfig,
+    ProjectSettings,
+    Settings,
+    check_project_name,
+    load_settings,
+    write_settings,
+)
 from remote_code_assistant.config.loader import render_toml
 from remote_code_assistant.config.paths import default_state_dir
 from remote_code_assistant.domain.exceptions import ConfigurationError, NotAGitRepositoryError
@@ -47,17 +54,20 @@ def test_the_configuration_rejects_an_invalid_project_name(tmp_path):
 
 # ---------------------------------------------------------------- reading the tables
 def test_server_and_client_entries_share_one_table_shape(tmp_path, trio):
-    settings = settings_from(tmp_path, f"""
+    settings = settings_from(
+        tmp_path,
+        f"""
 [projects.alpha]
-path = "{toml_path(trio['alpha'])}"
+path = "{toml_path(trio["alpha"])}"
 
 [projects.beta]
-path = "{toml_path(trio['beta'])}"
+path = "{toml_path(trio["beta"])}"
 enabled = false
 
 [projects.laptop-only]
 local_path = "C:/dev/laptop-only"
-""")
+""",
+    )
     assert list(settings.projects) == ["alpha", "beta", "laptop-only"]
     assert settings.projects["alpha"].enabled is True and settings.projects["beta"].enabled is False
     assert settings.projects["laptop-only"].local_path == Path("C:/dev/laptop-only")
@@ -76,22 +86,22 @@ def test_client_use_comes_from_the_file_the_environment_or_the_command_line(tmp_
 
 
 # ---------------------------------------------------------------- [execution]
-def test_parallel_jobs_need_the_docker_runtime(tmp_path):
+def test_parallel_jobs_need_docker_runtime(tmp_path):
     assert load_settings(env={}).execution.max_concurrent_jobs == 1
-    docker = settings_from(tmp_path, '[execution]\nmax_concurrent_jobs = 3\n')
-    assert docker.execution.max_concurrent_jobs == 3 and docker.copilot.runtime == "docker"
-    with pytest.raises(ConfigurationError, match="requires copilot.runtime"):
-        settings_from(tmp_path, '[execution]\nmax_concurrent_jobs = 2\n[copilot]\nruntime = "host"\n')
-    # one job at a time is fine everywhere
-    assert settings_from(tmp_path, '[copilot]\nruntime = "host"\n').execution.max_concurrent_jobs == 1
+    docker = settings_from(tmp_path, "[execution]\nmax_concurrent_jobs = 3\n")
+    assert docker.execution.max_concurrent_jobs == 3
+    with pytest.raises(ConfigurationError, match="requires at least one docker-runtime agent"):
+        Settings(agents=[AgentConfig(name="gemini", runtime="host")])
+    # one job at a time is fine with any runtime
+    assert settings_from(tmp_path, "").execution.max_concurrent_jobs == 1
     with pytest.raises(ConfigurationError, match="invalid configuration"):
-        settings_from(tmp_path, '[execution]\nmax_concurrent_jobs = 0\n')
+        settings_from(tmp_path, "[execution]\nmax_concurrent_jobs = 0\n")
 
 
-def test_the_environment_can_set_the_concurrency_and_a_host_override_is_still_checked(tmp_path):
+def test_environment_can_set_concurrency_agent_runtime_checked(tmp_path):
     assert load_settings(env={"RCA_EXECUTION_MAX_CONCURRENT_JOBS": "2"}).execution.max_concurrent_jobs == 2
-    with pytest.raises(ConfigurationError, match="requires copilot.runtime"):
-        load_settings(env={"RCA_EXECUTION_MAX_CONCURRENT_JOBS": "2"}, overrides={"copilot": {"runtime": "host"}})
+    with pytest.raises(ConfigurationError, match="requires at least one docker-runtime agent"):
+        Settings(agents=[AgentConfig(name="agent", runtime="host")])
 
 
 # ---------------------------------------------------------------- which projects a server starts with
@@ -107,15 +117,19 @@ def test_the_current_directory_is_the_default_single_project(trio, monkeypatch):
 
 
 def test_projects_are_served_under_their_configured_names_in_order(tmp_path, trio):
-    settings = settings_from(tmp_path, f"""
+    settings = settings_from(
+        tmp_path,
+        f"""
 [projects.web]
-path = "{toml_path(trio['alpha'])}"
+path = "{toml_path(trio["alpha"])}"
 [projects.api]
-path = "{toml_path(trio['beta'])}"
-""")
+path = "{toml_path(trio["beta"])}"
+""",
+    )
     specs = resolve_specs(settings)
     assert [(s.name, s.root.resolve()) for s in specs] == [
-        ("web", trio["alpha"].resolve()), ("api", trio["beta"].resolve()),
+        ("web", trio["alpha"].resolve()),
+        ("api", trio["beta"].resolve()),
     ]
 
 
@@ -124,14 +138,18 @@ def test_disabled_projects_are_not_served_and_all_disabled_is_an_error(tmp_path,
         extra = "enabled = false\n" if disabled else ""
         return f'[projects.{name}]\npath = "{toml_path(trio[name])}"\n{extra}'
 
-    assert [s.name for s in resolve_specs(settings_from(tmp_path, table("alpha", True) + table("beta", False)))] == ["beta"]
+    assert [s.name for s in resolve_specs(settings_from(tmp_path, table("alpha", True) + table("beta", False)))] == [
+        "beta"
+    ]
     with pytest.raises(ConfigurationError, match="every .* disabled"):
         resolve_specs(settings_from(tmp_path, table("alpha", True) + table("beta", True)))
 
 
 def test_server_project_and_projects_entries_cannot_be_mixed(tmp_path, trio):
     settings = settings_from(
-        tmp_path, f'[projects.alpha]\npath = "{toml_path(trio["alpha"])}"\n', server={"project": trio["beta"]},
+        tmp_path,
+        f'[projects.alpha]\npath = "{toml_path(trio["alpha"])}"\n',
+        server={"project": trio["beta"]},
     )
     with pytest.raises(ConfigurationError, match="either \\[server\\].project .* or \\[projects"):
         resolve_specs(settings)
@@ -139,7 +157,9 @@ def test_server_project_and_projects_entries_cannot_be_mixed(tmp_path, trio):
 
 def test_client_only_entries_do_not_conflict_with_the_single_project_shorthand(tmp_path, trio):
     settings = settings_from(
-        tmp_path, '[projects.alpha]\nlocal_path = "C:/dev/alpha"\n', server={"project": trio["beta"]},
+        tmp_path,
+        '[projects.alpha]\nlocal_path = "C:/dev/alpha"\n',
+        server={"project": trio["beta"]},
     )
     [spec] = resolve_specs(settings)
     assert spec.name == "beta"
@@ -148,12 +168,15 @@ def test_client_only_entries_do_not_conflict_with_the_single_project_shorthand(t
 def test_a_project_must_be_a_git_working_tree(tmp_path, trio):
     plain = tmp_path / "plain"
     plain.mkdir()
-    settings = settings_from(tmp_path, f"""
+    settings = settings_from(
+        tmp_path,
+        f"""
 [projects.alpha]
-path = "{toml_path(trio['alpha'])}"
+path = "{toml_path(trio["alpha"])}"
 [projects.broken]
 path = "{toml_path(plain)}"
-""")
+""",
+    )
     with pytest.raises(NotAGitRepositoryError):
         resolve_specs(settings)
 
@@ -162,9 +185,9 @@ def test_two_projects_may_not_share_or_nest_repositories(tmp_path, trio):
     nested = init_repo(trio["alpha"] / "vendor" / "inner")
     same = f"""
 [projects.one]
-path = "{toml_path(trio['alpha'])}"
+path = "{toml_path(trio["alpha"])}"
 [projects.two]
-path = "{toml_path(trio['alpha'])}"
+path = "{toml_path(trio["alpha"])}"
 """
     with pytest.raises(ConfigurationError, match="'one' and 'two' are the same repository"):
         resolve_specs(settings_from(tmp_path, same))
@@ -183,22 +206,27 @@ path = "{toml_path(trio['alpha'])}"
 
 
 def test_names_that_differ_only_in_case_collide_on_case_insensitive_disks(tmp_path, trio):
-    settings = settings_from(tmp_path, f"""
+    settings = settings_from(
+        tmp_path,
+        f"""
 [projects.Alpha]
-path = "{toml_path(trio['alpha'])}"
+path = "{toml_path(trio["alpha"])}"
 [projects.alpha]
-path = "{toml_path(trio['beta'])}"
-""")
+path = "{toml_path(trio["beta"])}"
+""",
+    )
     with pytest.raises(ConfigurationError, match="differ only in letter case"):
         resolve_specs(settings)
 
 
 # ---------------------------------------------------------------- writing the configuration back
 def test_nested_project_tables_survive_writing_and_reading(tmp_path):
-    settings = Settings(projects={
-        "my-api": ProjectSettings(local_path=Path("C:/dev/my-api")),
-        "dotted.name": ProjectSettings(path=Path("/srv/x"), enabled=False),
-    })
+    settings = Settings(
+        projects={
+            "my-api": ProjectSettings(local_path=Path("C:/dev/my-api")),
+            "dotted.name": ProjectSettings(path=Path("/srv/x"), enabled=False),
+        }
+    )
     target = tmp_path / "out.toml"
     write_settings(target, settings)
     text = target.read_text(encoding="utf-8")
@@ -243,7 +271,8 @@ def test_a_chosen_state_directory_gets_a_folder_per_project(tmp_path, trio):
     base = (tmp_path / "state").resolve()
     assert ops.state_dir == base and ops.audit.path == base / "audit.jsonl"
     assert {n: s.directory for n, s in ops.stores.items()} == {
-        "alpha": base / "projects" / "alpha", "beta": base / "projects" / "beta",
+        "alpha": base / "projects" / "alpha",
+        "beta": base / "projects" / "beta",
     }
 
 

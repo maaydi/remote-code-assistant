@@ -6,12 +6,12 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from conftest import TOKEN, FakeAgent, make_service
+from conftest import TOKEN, FakeAgent, copilot_agent_config, make_service
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from remote_code_assistant.cli.main import app as cli
-from remote_code_assistant.config import CopilotSettings, NotificationSettings, load_settings
+from remote_code_assistant.config import NotificationSettings, load_settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.models import AgentRequest, JobResponse
 from remote_code_assistant.security import tokens
@@ -56,7 +56,7 @@ def test_scopes_gate_each_route_and_the_single_token_keeps_every_scope(repo, tmp
     reader = tokens.create_token(path, "reader", "read")
     runner_token = tokens.create_token(path, "runner", "run")
     committer = tokens.create_token(path, "committer", "checkpoint")
-    manager = JobManager(make_service(repo), FakeAgent(repo), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(make_service(repo), FakeAgent(repo), copilot_agent_config(enabled=True), "REDACTED")
     store = tokens.TokenStore(TOKEN, path)
     commit_body = {"project": repo.name, "message": "m", "files": [{"path": "x", "operation": "add"}]}
     with TestClient(create_app(make_service(repo), TOKEN, jobs=manager, tokens=store)) as api:
@@ -67,7 +67,7 @@ def test_scopes_gate_each_route_and_the_single_token_keeps_every_scope(repo, tmp
         assert api.post(execute, headers=bearer(reader), json=request(repo)).status_code == 403
         assert api.post("/api/v1/jobs/x/cancel", headers=bearer(reader)).status_code == 403
         assert api.post("/api/v1/checkpoint", headers=bearer(runner_token), json=commit_body).status_code == 403
-        assert api.post("/api/v1/commit", headers=bearer(reader), json=commit_body).status_code == 403
+        assert api.post("/api/v1/commit", headers=bearer(reader), json=commit_body).status_code == 404
         denied = api.post(execute, headers=bearer(reader), json=request(repo))
         assert "'run' scope" in denied.json()["detail"]
         assert api.post(execute, headers=bearer(runner_token), json=request(repo, "a")).status_code == 202
@@ -198,7 +198,7 @@ def test_audit_log_rotates_at_its_size_limit(tmp_path):
 # ------------------------------------------------------------------ durable jobs
 def run_job(repo, store, key="k1", agent=None, **kwargs):
     manager = JobManager(
-        make_service(repo), agent or FakeAgent(repo), CopilotSettings(enabled=True), "REDACTED", store=store, **kwargs,
+        make_service(repo), agent or FakeAgent(repo), copilot_agent_config(enabled=True), "REDACTED", store=store, **kwargs,
     )
     job = manager.create(AgentRequest(**request(repo, key)))
     return manager, wait_done(manager, job.id)
@@ -212,7 +212,7 @@ def test_jobs_logs_and_idempotency_survive_a_restart(repo, tmp_path):
     manager.shutdown()
 
     reborn = JobManager(
-        make_service(repo), FakeAgent(repo), CopilotSettings(enabled=True), "REDACTED", store=make_store(tmp_path),
+        make_service(repo), FakeAgent(repo), copilot_agent_config(enabled=True), "REDACTED", store=make_store(tmp_path),
     )
     assert reborn.persistent
     [restored] = reborn.list()
@@ -236,7 +236,7 @@ def test_copilot_idempotency_from_34_replays_after_upgrade(repo, tmp_path):
     )
     store.save(StoredJob(old_job, body.idempotency_key, legacy_digest))
     agent = FakeAgent(repo)
-    manager = JobManager(make_service(repo), agent, CopilotSettings(enabled=True), "REDACTED", store=store)
+    manager = JobManager(make_service(repo), agent, copilot_agent_config(enabled=True), "REDACTED", store=store)
     try:
         assert manager.create(body).id == old_job.id
         assert agent.calls == 0
@@ -261,7 +261,7 @@ def test_a_job_running_when_the_server_died_is_reported_failed(repo, tmp_path):
     store.append_log(running.id, "partial output")
     store.close()
     jobs = JobManager(
-        make_service(repo), FakeAgent(repo), CopilotSettings(enabled=True), "REDACTED", store=make_store(tmp_path),
+        make_service(repo), FakeAgent(repo), copilot_agent_config(enabled=True), "REDACTED", store=make_store(tmp_path),
     )
     job = jobs.get(running.id)
     assert job.status == "failed" and job.error == INTERRUPTED and job.finished_at
@@ -294,7 +294,7 @@ def test_retention_drops_old_and_excess_jobs_with_their_output(repo, tmp_path):
 
 def test_a_full_history_makes_room_when_jobs_are_persisted(repo, tmp_path):
     manager = JobManager(
-        make_service(repo), FakeAgent(repo), CopilotSettings(enabled=True, max_jobs=1), "REDACTED",
+        make_service(repo), FakeAgent(repo), copilot_agent_config(enabled=True, max_jobs=1), "REDACTED",
         store=make_store(tmp_path),
     )
     first = wait_done(manager, manager.create(AgentRequest(**request(repo, "one"))).id)
@@ -315,7 +315,7 @@ def test_persistence_can_be_switched_off_and_state_must_stay_out_of_the_project(
 
 def test_capabilities_tell_clients_whether_history_persists(repo, tmp_path):
     manager = JobManager(
-        make_service(repo), FakeAgent(repo), CopilotSettings(enabled=True), "REDACTED", store=make_store(tmp_path),
+        make_service(repo), FakeAgent(repo), copilot_agent_config(enabled=True), "REDACTED", store=make_store(tmp_path),
     )
     with TestClient(create_app(make_service(repo), TOKEN, jobs=manager)) as api:
         body = api.get("/api/v1/capabilities", headers=AUTH).json()

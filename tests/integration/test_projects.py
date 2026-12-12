@@ -4,11 +4,10 @@ import json
 import time
 
 import pytest
-from conftest import TOKEN, FakeAgent, git, make_repo_pair, make_service, write
+from conftest import TOKEN, FakeAgent, copilot_agent_config, git, make_repo_pair, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.cli.main import app as cli
-from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.security import tokens
 from remote_code_assistant.server.api import create_app
@@ -42,7 +41,7 @@ def build(repos, *, limit=1, delay=0, names=None):
     runtimes = []
     for name, root in (names or repos).items():
         service = make_service(root)
-        settings = CopilotSettings(enabled=True)
+        settings = copilot_agent_config(enabled=True)
         jobs = JobManager(service, FakeAgent(root, delay=delay), settings, "REDACTED", name=name, slots=slots)
         runtimes.append(ProjectRuntime(name, service, jobs, settings))
     return ProjectRegistry(runtimes)

@@ -5,13 +5,12 @@ import sys
 import time
 
 import pytest
-from conftest import TOKEN, FakeAgent, git, make_service, tree_snapshot, write
+from conftest import TOKEN, FakeAgent, copilot_agent_config, git, make_service, tree_snapshot, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
-from remote_code_assistant.config import CopilotSettings
 from remote_code_assistant.domain.exceptions import ConfigurationError, ServerNotFoundError
 from remote_code_assistant.server import jobs as jobs_module
 from remote_code_assistant.server.api import create_app
@@ -66,7 +65,7 @@ def run_job(api, repo, prompt, key=None, **extra):
 @pytest.fixture
 def served(repo):
     service = make_service(repo)
-    manager = JobManager(service, WritingAgent(repo), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(service, WritingAgent(repo), copilot_agent_config(enabled=True), "REDACTED")
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         yield api, repo
 
@@ -86,7 +85,7 @@ def test_job_changes_of_an_unknown_job_are_404(served):
 
 def test_changes_of_a_running_job_are_refused_until_it_finishes(repo):
     service = make_service(repo)
-    manager = JobManager(service, FakeAgent(repo, delay=30), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(service, FakeAgent(repo, delay=30), copilot_agent_config(enabled=True), "REDACTED")
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         job_id = post_job(api, repo, "go", "running-key")
         response = api.get(f"/api/v1/jobs/{job_id}/changes", headers=AUTH)
@@ -135,7 +134,7 @@ def test_job_changes_do_not_include_earlier_edits_to_the_same_file(served):
 
 def test_job_changes_are_unavailable_when_the_pre_job_baseline_cannot_be_captured(repo, monkeypatch):
     service = make_service(repo)
-    manager = JobManager(service, WritingAgent(repo), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(service, WritingAgent(repo), copilot_agent_config(enabled=True), "REDACTED")
     monkeypatch.setattr(manager, "_baseline", lambda: None)
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         job_id = run_job(api, repo, "job-a.txt")
@@ -172,7 +171,7 @@ def test_only_the_most_recent_jobs_keep_their_changes(served, monkeypatch):
 def remote_served(repo_pair):
     remote, local = repo_pair
     service = make_service(remote)
-    manager = JobManager(service, WritingAgent(remote), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(service, WritingAgent(remote), copilot_agent_config(enabled=True), "REDACTED")
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         client = HttpClient("http://testserver", TOKEN, http_client=api)
         yield api, remote, local, client
@@ -252,7 +251,7 @@ def test_review_loop_job_to_branch_to_local_commit(repo_pair, capsys):
     origin = git(local, "remote", "get-url", "origin").strip()
     origin_head = git(origin, "rev-parse", "HEAD").strip()
     service = make_service(remote)
-    manager = JobManager(service, WritingAgent(remote), CopilotSettings(enabled=True), "REDACTED")
+    manager = JobManager(service, WritingAgent(remote), copilot_agent_config(enabled=True), "REDACTED")
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         job_id = run_job(api, remote, "job-a.txt")
         context = CommandContext(HttpClient("http://testserver", TOKEN, http_client=api), local, default_registry())

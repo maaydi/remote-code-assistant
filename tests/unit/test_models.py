@@ -40,9 +40,7 @@ def _change(data: bytes, **overrides) -> FileChange:
 
 
 def test_agent_config_required_fields():
-    """Agent names are required; runtime and tool allowlists are optional."""
-    with pytest.raises(ValidationError, match="missing"):
-        AgentConfig(timeout=1800)  # type: ignore[call-arg]
+    """Agent names default to "copilot"; runtime and tool allowlists are optional."""
 
     agent = AgentConfig(name="claude", enabled=True)
     assert agent.name == "claude"
@@ -181,7 +179,7 @@ def test_agent_tables_reject_conflicting_names_and_invalid_values(table):
 
 
 def test_agent_configuration_round_trip_preserves_execution_settings(tmp_path):
-    from remote_code_assistant.config import CopilotSettings, load_settings, write_settings
+    from remote_code_assistant.config import load_settings, write_settings
 
     settings = Settings(agents=[
         AgentConfig(name="copilot", runtime="docker"),
@@ -190,40 +188,40 @@ def test_agent_configuration_round_trip_preserves_execution_settings(tmp_path):
     target = tmp_path / "agents.toml"
     write_settings(target, settings)
     again = load_settings(target, env={})
-    assert [
-        (agent.name, agent.execution_settings(again.copilot)) for agent in again.agents
-    ] == [
-        (agent.name, agent.execution_settings(settings.copilot)) for agent in settings.agents
+    assert [(agent.name, agent.execution_settings()) for agent in again.agents] == [
+        (agent.name, agent.execution_settings()) for agent in settings.agents
     ]
-    assert again.agents[0].execution_settings(CopilotSettings()).image == "rca-copilot:latest"
-    assert again.agents[1].execution_settings(CopilotSettings()).executable == "claude"
+    assert again.agents[0].execution_settings().image == "rca-copilot:latest"
+    assert again.agents[1].execution_settings().executable == "claude"
 
 
-def test_legacy_agent_timeout_above_3600_remains_supported():
-    from remote_code_assistant.config import CopilotSettings
-
-    settings = Settings(copilot=CopilotSettings(enabled=True, timeout=4000, max_timeout=5000))
+def test_agent_timeout_above_3600_is_supported_with_a_higher_ceiling():
+    settings = Settings(agents=[AgentConfig(name="copilot", enabled=True, timeout=4000, max_timeout=5000)])
     assert settings.agents[0].timeout == 4000
 
 
-def test_writing_agents_preserves_inherited_legacy_runtime(tmp_path):
-    from remote_code_assistant.config import CopilotSettings, load_settings, write_settings
+def test_writing_agents_preserves_per_agent_runtime_settings(tmp_path):
+    from remote_code_assistant.config import load_settings, write_settings
 
     settings = Settings(
-        copilot=CopilotSettings(runtime="host"),
-        agents=[AgentConfig(name="claude", executable="claude")],
+        agents=[
+            AgentConfig(name="copilot", runtime="docker"),
+            AgentConfig(name="claude", runtime="host", executable="claude"),
+        ],
     )
     target = tmp_path / "inherited.toml"
     write_settings(target, settings)
     again = load_settings(target, env={})
     [claude] = [agent for agent in again.agents if agent.name == "claude"]
-    assert claude.execution_settings(again.copilot).runtime == "host"
+    assert claude.execution_settings().runtime == "host"
 
 
 def test_legacy_host_agent_cannot_bypass_concurrency_with_disabled_agents():
-    with pytest.raises(ValidationError, match="requires copilot.runtime"):
+    with pytest.raises(ValidationError, match="every enabled agent to use runtime"):
         Settings(
-            copilot={"enabled": True, "runtime": "host"},
-            agents=[AgentConfig(name="gemini", enabled=False)],
+            agents=[
+                AgentConfig(name="copilot", enabled=True, runtime="host"),
+                AgentConfig(name="gemini", enabled=False),
+            ],
             execution={"max_concurrent_jobs": 2},
         )

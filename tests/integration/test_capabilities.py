@@ -5,11 +5,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from conftest import TOKEN, FakeAgent, git, make_service, write
+from conftest import TOKEN, FakeAgent, copilot_agent_config, git, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant import __version__
-from remote_code_assistant.config import AgentConfig, CopilotSettings
+from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.agents import (
     AgentRegistry,
@@ -79,7 +79,7 @@ def multi_agent_server(repo, *, delay=0):
     for agent in agents.values():
         registry.register(agent)
     configs = [AgentConfig(name=name, runtime="host") for name in agents]
-    settings = {config.name: config.execution_settings(CopilotSettings()) for config in configs}
+    settings = {config.name: config.execution_settings() for config in configs}
     tokens = {"copilot": "copilot-job-secret", "claude": "claude-job-secret"}
     manager = JobManager(
         make_service(repo), agents["copilot"], settings["copilot"], tokens["copilot"],
@@ -99,7 +99,7 @@ def await_job(api, job_id):
 
 
 def server_with(repo, runtime, *, runtime_kind="host", token="dummy-token", enabled=True):
-    settings = CopilotSettings(enabled=enabled, runtime=runtime_kind)
+    settings = copilot_agent_config(enabled=enabled, runtime=runtime_kind)
     manager = JobManager(make_service(repo), CopilotAgent(runtime, settings), settings, token)
     return TestClient(create_app(make_service(repo), TOKEN, jobs=manager)), manager
 
@@ -112,7 +112,7 @@ def capabilities(api, **params):
 
 # ------------------------------------------------------------------ the endpoint
 def test_available_agents_lists_enabled_configuration_without_cli(repo, monkeypatch):
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     manager = JobManager(make_service(repo), FakeAgent(repo), settings, "dummy-token")
     agents = [
         AgentConfig(name="copilot", enabled=True),
@@ -237,7 +237,7 @@ def test_capabilities_report_disabled_and_unregistered_providers_without_probing
 
 
 def test_execute_rejects_disabled_agent_with_conflict(repo):
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     manager = JobManager(make_service(repo), FakeAgent(repo), settings, "dummy-token")
     with TestClient(create_app(
         make_service(repo), TOKEN, jobs=manager,
@@ -275,8 +275,8 @@ def test_capabilities_when_the_agent_is_disabled(repo):
 
 
 def test_capabilities_report_the_configured_limits_and_tls(repo):
-    settings = CopilotSettings(enabled=False, timeout=60, max_timeout=120, max_output_bytes=4096, max_jobs=7)
-    with TestClient(create_app(make_service(repo), TOKEN, copilot=settings, tls=True)) as api:
+    settings = copilot_agent_config(enabled=False, timeout=60, max_timeout=120, max_output_bytes=4096, max_jobs=7)
+    with TestClient(create_app(make_service(repo), TOKEN, agents=[settings], tls=True)) as api:
         body = capabilities(api)
     assert body["tls"] is True
     assert body["limits"] == {
@@ -341,7 +341,7 @@ def test_a_broken_probe_is_reported_not_raised(repo):
 
         prepare = start = cancel = finish = None
 
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     manager = JobManager(make_service(repo), Broken(), settings, "dummy-token")
     with TestClient(create_app(make_service(repo), TOKEN, jobs=manager)) as api:
         [agent] = capabilities(api)["agents"]
@@ -384,7 +384,7 @@ def test_the_agent_probe_is_cached_until_refresh_is_requested(repo):
 def test_the_cache_expires():
     now = [0.0]
     runtime = FakeRuntime()
-    settings = CopilotSettings(enabled=True, runtime="host")
+    settings = copilot_agent_config(enabled=True, runtime="host")
 
     class Jobs:
         agent = CopilotAgent(runtime, settings)
@@ -392,7 +392,7 @@ def test_the_cache_expires():
 
     service = CapabilityService(
         root=Path("/nowhere/project"), version="1", started_at=datetime.now(UTC), tls=False,
-        jobs=Jobs(), settings=settings, cache_seconds=30, clock=lambda: now[0],
+        jobs=Jobs(), agent_config=settings, agents=(settings,), cache_seconds=30, clock=lambda: now[0],
     )
     service.copilot()
     now[0] = 29
@@ -444,7 +444,7 @@ def test_agent_registry_registers_and_checks_modern_adapters():
 
 def test_copilot_adopts_modern_availability_contract_and_caches_it():
     runtime = FakeRuntime()
-    agent = CopilotAgent(runtime, CopilotSettings(enabled=True, runtime="host"))
+    agent = CopilotAgent(runtime, copilot_agent_config(enabled=True, runtime="host"))
 
     first = agent.is_available()
     second = agent.is_available()
@@ -457,7 +457,7 @@ def test_copilot_adopts_modern_availability_contract_and_caches_it():
 
 def test_configured_all_tools_uses_allow_all_and_checks_the_right_flag():
     runtime = FakeRuntime(help_text=ALL_FLAGS.replace("--allow-tool", "--allow-all"))
-    agent = CopilotAgent(runtime, CopilotSettings(allowed_tools="all"))
+    agent = CopilotAgent(runtime, copilot_agent_config(allowed_tools="all"))
     assert agent.is_available().available
     _, arguments = agent.prepare_arguments("task", None)
     assert "--allow-all" in arguments
@@ -484,7 +484,7 @@ def test_registry_rejects_duplicates_and_does_not_hide_probe_failures(repo):
 
 # ------------------------------------------------------------- generic agent route
 def test_the_generic_agent_route_serves_copilot_and_rejects_other_names(repo):
-    settings = CopilotSettings(enabled=True)
+    settings = copilot_agent_config(enabled=True)
     agent = FakeAgent(repo)
     manager = JobManager(make_service(repo), agent, settings, None)
     body = {"project": repo.name, "prompt": "task", "idempotency_key": "k", "dry_run": True}
@@ -509,12 +509,12 @@ def _commit_body(api, repo):
     return {"project": repo.name, "message": "Remote work", "head": summary["repository"]["head"], "files": summary["files"]}
 
 
-def test_checkpoint_commits_and_the_legacy_commit_route_still_answers_with_a_deprecation_header(repo):
+def test_checkpoint_commits_and_the_old_commit_route_is_removed(repo):
     write(repo, "a.txt", "one")
     with TestClient(create_app(make_service(repo), TOKEN)) as api:
         body = _commit_body(api, repo)
         assert api.post("/api/v1/checkpoint", json=body).status_code == 401
-        assert api.post("/api/v1/commit", json=body).status_code == 401
+        assert api.post("/api/v1/commit", json=body).status_code == 404
         done = api.post("/api/v1/checkpoint", headers=AUTH, json=body)
         assert done.status_code == 200, done.text
         assert "deprecation" not in done.headers
@@ -522,20 +522,18 @@ def test_checkpoint_commits_and_the_legacy_commit_route_still_answers_with_a_dep
 
         write(repo, "b.txt", "two")
         legacy = api.post("/api/v1/commit", headers=AUTH, json=_commit_body(api, repo))
-        assert legacy.status_code == 200, legacy.text
-        assert legacy.headers["deprecation"] == "true"
-        assert "/api/v1/checkpoint" in legacy.headers["link"] and 'rel="successor-version"' in legacy.headers["link"]
+        assert legacy.status_code == 404
 
 
-def test_the_deprecation_header_is_also_sent_with_legacy_errors(repo):
+def test_checkpoint_errors_have_no_deprecation_header_and_old_commit_path_is_missing(repo):
     write(repo, "a.txt", "one")
     with TestClient(create_app(make_service(repo), TOKEN)) as api:
         body = _commit_body(api, repo)
         write(repo, "a.txt", "changed after the pull")
-        for path, deprecated in (("/api/v1/commit", True), ("/api/v1/checkpoint", False)):
-            response = api.post(path, headers=AUTH, json=body)
-            assert response.status_code == 409
-            assert ("deprecation" in response.headers) is deprecated
+        response = api.post("/api/v1/checkpoint", headers=AUTH, json=body)
+        assert response.status_code == 409
+        assert "deprecation" not in response.headers
+        assert api.post("/api/v1/commit", headers=AUTH, json=body).status_code == 404
 
 
 def test_the_client_uses_the_checkpoint_route(repo):

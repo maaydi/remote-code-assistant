@@ -10,11 +10,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.client.http import HttpClient
+from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.server.agents import CodingAgent
 from remote_code_assistant.server.sync_app import create_sync_app
 from remote_code_assistant.sync.snapshot_service import SnapshotService
 
 TOKEN = "test-token-0123456789abcdef"
+
+
+def copilot_agent_config(**overrides: object) -> AgentConfig:
+    options: dict[str, object] = {
+        "enabled": False,
+        "allowed_tools": "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)",
+        **overrides,
+    }
+    return AgentConfig.model_validate({"name": "copilot", **options}).execution_settings()
 
 
 def git(repo: Path, *args: str) -> str:
