@@ -36,6 +36,9 @@ RCA enables running a coding agent (e.g., GitHub Copilot CLI) on a **remote mach
 ## Build & Test Commands
 
 ```bash
+# Use the existing project virtual environment for local lint and tests
+ci/run-local.sh --local lint test
+
 # Install dependencies
 pip install -e ".[dev]"
 
@@ -63,10 +66,11 @@ python -m build
 # Install in development mode
 pip install -e .
 
-# Run RCA server (requires agent setup)
-export RCA_COPILOT_ENABLED=true
-rca server
+# Run RCA server (requires an enabled agent in server.toml)
+rca server --config server.toml
 ```
+
+The Docker matrix entry point remains `ci/run-local.sh lint test`; it tests the copied working tree on Python 3.11–3.13.
 
 ## Project Structure
 
@@ -88,7 +92,7 @@ src/remote_code_assistant/
 ├── __init__.py                 # Version from pyproject.toml
 ├── cli/                        # CLI entry points (Typer app)
 │   ├── __init__.py            # CLI exports
-│   ├── common.py              # Shared utilities: deprecated(), handle_errors(), mask_secret()
+│   ├── common.py              # Shared utilities: handle_errors(), mask_secret(), warn()
 │   ├── main.py                # Typer app with all commands (/run, /status, /pull, etc.)
 │   ├── output.py              # Colored terminal helpers (typer.secho wrappers)
 │   ├── pull.py                # Legacy sync logic (deprecated in favor of client.commands.pull)
@@ -107,9 +111,8 @@ src/remote_code_assistant/
 │       └── ...                # Other command implementations
 ├── config/                     # Configuration handling (TOML-based)
 │   ├── __init__.py            # Public API: Settings, load_settings()
-│   ├── legacy.py              # 2.x compatibility mappings ([producer] → deprecated warnings)
 │   ├── loader.py              # Config loading with merge: env vars override TOML
-│   ├── models.py              # Pydantic models: ServerSettings, ClientSettings, SecuritySettings, CopilotSettings
+│   ├── models.py              # Pydantic models: ServerSettings, ClientSettings, SecuritySettings, AgentConfig
 │   └── paths.py               # Path resolution: user_config_path(), repo_root()
 ├── domain/                     # Domain logic and shared types
 │   ├── __init__.py            # Domain package init
@@ -129,7 +132,7 @@ src/remote_code_assistant/
 │   ├── api.py                 # FastAPI routes with context managers and auth dependencies
 │   ├── capabilities.py        # CapabilityService: agent availability, version probe caching
 │   ├── cli.py                 # `rca server` command (FastAPI startup, TLS, lifespan handler)
-│   ├── commit.py              # CommitService: checkpoint guard, HEAD validation before push
+│   ├── commit.py              # CommitService: checkpoint guard and HEAD validation before local server commit
 │   ├── jobs.py                # JobManager: in-memory job storage, event streaming
 │   ├── runtime.py             # DockerRuntime vs HostRuntime: workspace copy, read-only root
 │   ├── startup.py             # Server init: health checks, Git repo setup
@@ -228,7 +231,8 @@ history_file = ""   # Empty: use default; or path to history file
 ### Server Config (`server.toml`)
 
 ```toml
-[copilot]
+[[agents]]
+name = "copilot"
 enabled = true
 runtime = "docker"  # or "host"
 timeout = 1800      # seconds, max 3600
@@ -238,7 +242,8 @@ max_file_bytes = 104857600  # 100 MiB
 allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*)"
 ```
 
-See [`config/models.py`](config/models.py) for schema.
+See [`config/models.py`](src/remote_code_assistant/config/models.py) for schema. Legacy `[copilot]`,
+`[producer]` / `[consumer]`, `RCA_COPILOT_*` and `GIT_SYNC_*` settings are not read.
 
 ## API Design
 
@@ -249,7 +254,8 @@ POST / api / v1 / agents / {agent} / execute  # Start job with specified agent
 GET / api / v1 / capabilities  # List all agents' capabilities
 ```
 
-The legacy `/api/v1/agents/copilot/execute` routes to the generic handler for backward compatibility.
+`/api/v1/agents/copilot/execute` is the `copilot` instance of the generic route. Remote checkpoints use
+`/api/v1/checkpoint`; the former `/api/v1/commit` endpoint is removed. `/commit` is local only.
 
 ### Authenticated Endpoints
 
@@ -332,7 +338,7 @@ await applier.apply()  # Transactional with rollback on failure
 - Inspect Docker containers: `docker ps | grep rca-<job-id>`
 - Enable debug logging in server config if needed
 
-## Migration Notes (2.x → 3.x)
+## Migration Notes (2.x → 4.0)
 
 See [CHANGELOG.md](../../CHANGELOG.md). Key changes:
 
@@ -340,7 +346,9 @@ See [CHANGELOG.md](../../CHANGELOG.md). Key changes:
 - Host runtime added for dedicated accounts
 - Improved security with path validation and token redaction
 - Generic agent route replaces monolithic copilot endpoint
-- Checkpoints use Git commits instead of database
+- Agent settings use `[agents.<name>]`; legacy configuration inputs are removed
+- Deprecated `/fetch`, `/copilot`, `/job`, `/cd` and positional remote project selection are removed
+- Remote checkpointing uses `/api/v1/checkpoint`; local `/commit` is the only commit command
 
 ## Testing Guidelines
 
@@ -372,7 +380,7 @@ jobs = JobManager(service, agent, settings, "test-token")
 
 **Test Fixtures**:  
 - `repo`: Single Git repo with initial commit  
-- `repo_pair`: Producer/consumer clone pair for sync tests  
+- `repo_pair`: Remote/local clone pair for sync tests
 - `client_factory`: HttpClient factory using FastAPI test client  
 - `isolated_config`: Ensures tests don't pick up developer's real config/env  
 
@@ -432,7 +440,7 @@ pip install dist/*.whl       # Install built package for testing
 ### Code Quality Gates
 
 1. **Lint**: `ruff check src tests` (Python 3.11+, targets)
-2. **Type Check**: `mypy src` (ignores seven modules with known debt; see `pyproject.toml`)  
+2. **Type Check**: `mypy` (ignores known debt; see `pyproject.toml`)
 3. **Format**: Ruff auto-format (`ruff format`) enforces line length 120  
 4. **Coverage**: pytest-cov measures coverage for CI reports  
 
@@ -454,7 +462,7 @@ pip install dist/*.whl       # Install built package for testing
 Run `rca doctor`. Common issues:
 
 - Docker not installed or daemon unreachable → Install Docker, ensure socket accessible
-- Missing Copilot CLI → Run `copilot install` or set `copilot.executable`
+- Missing Copilot CLI → Run `copilot install` or set `[agents.copilot].executable`
 - Token missing/expired → Set `COPILOT_GITHUB_TOKEN` env var
 
 ### Job times out

@@ -23,7 +23,7 @@ repository, start and cancel jobs, and create checkpoints. Scoped tokens are pla
 | `/diff` and the new endpoints | `server/api.py`, `sync/snapshot_service.py` | `GET /api/v1/changes/{id}/diff` and `GET /api/v1/jobs/{id}/stream` require the token like every data endpoint. The diff's `path` is only compared with the snapshot's own file names and is never resolved on disk. |
 | Checkpoint guard | `server/commit.py` | The server re-checks its HEAD and changed files against the snapshot the client verified, and refuses while a job runs. Nothing is pushed. |
 | No generic execution endpoint | API design | The only way to run a process is a job, whose command line is built by the server from fixed templates plus the prompt. |
-| Child-process environment | `server/runtime.py` | `RCA_*` and the legacy `GIT_SYNC_*` variables are removed before an agent starts, so it cannot read the server token. |
+| Child-process environment | `server/runtime.py` | `RCA_*` and `GIT_SYNC_*` are removed before an agent starts, so it cannot read the server token; `GIT_SYNC_*` is not a supported configuration prefix. |
 | Token redaction | `server/jobs.py` | Literal occurrences of the server token and the Copilot token are removed from captured job output. |
 | No native script wrappers on Windows | `server/runtime.py` | `.cmd`, `.bat` and `.ps1` executables are rejected so prompts are never interpreted by a shell. |
 | Config files | `rca init` | Written readable by you only; `rca config`, logs and error text mask the token. |
@@ -45,7 +45,7 @@ Be explicit about these when deciding who may hold a token and where the server 
   network access, and can rewrite repository history. Use a dedicated non-administrator account, trusted
   clients and a restricted tool allowlist. Removing `RCA_*` from the environment does not protect credentials
   stored in files or the account profile.
-- **Tool allowlists (`copilot.allowed_tools`) are not a security boundary.** They limit what the agent CLI asks
+- **Tool allowlists (`[agents.<name>].allowed_tools`) are not a security boundary.** They limit what the agent CLI asks
   permission for; an allowed shell command can start other commands. A client authorized to run jobs can use
   `--allow-all` to replace the allowlist for a job and approve all Copilot tools, paths and URLs. This does not
   remove Docker/OS restrictions, but is particularly dangerous in unisolated host mode.
@@ -75,7 +75,7 @@ Be explicit about these when deciding who may hold a token and where the server 
    certificate's subject alternative name must match the host) or tunnel with
    `ssh -L 8765:127.0.0.1:8765 user@remote-host` and keep the default `127.0.0.1` bind.
 3. Prefer the Docker runtime; use host mode only for trusted clients on a dedicated account.
-4. Keep `copilot.allowed_tools` as narrow as your work allows, and `copilot.max_timeout` low.
+4. Keep `[agents.<name>].allowed_tools` as narrow as your work allows, and each agent's `max_timeout` low.
 5. Run `rca doctor` after every change and read its warnings.
 6. Keep the server and the CLI up to date on both machines (update the checkout and run `pip install -U .`, or
    install the newer wheel).

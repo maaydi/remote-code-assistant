@@ -240,7 +240,7 @@ With the `[tui]` extra installed, an interactive session gets:
 | Feature | How |
 |---|---|
 | History | Up/Down, Ctrl+R search, and grey suggestions from earlier lines. Kept in `history` next to your configuration file (user-only permissions where the OS supports it). Set `RCA_NO_HISTORY=1` to keep nothing. |
-| Completion | Tab completes commands, `--options`, job ids (from the server) and the project name. Deprecated and reserved names are not offered. |
+| Completion | Tab completes commands, `--options`, job ids (from the server) and the project name. Hidden commands are not offered. |
 | Multi-line prompts | Enter submits, unless a quote is still open or the line ends in `\`: then it adds a line. `Esc` then `Enter` (or Ctrl+J) adds a line anywhere. A `\` at the end of a line joins it to the next like a shell does; a newline inside quotes stays part of the prompt. Ctrl+C drops the entry. |
 | Status bar | Project · server URL · the running job (or "no job running"), refreshed every few seconds; it turns red when the server stops answering. |
 | Tables | `/jobs` prints a table. |
@@ -262,7 +262,9 @@ it, is handled by falling back to polling automatically; `--poll` forces polling
 not contact the server or push. Git hooks run normally; if a hook rejects the commit, nothing is committed and
 the pull remains available to retry.
 
-`/checkpoint -m "message"` instead commits **on the remote server**, on its current branch, and never pushes.
+`/checkpoint -m "message"` creates a checkpoint on the remote server's current branch and never pushes. The
+local `/commit` is the only commit command; the remote API is `/api/v1/checkpoint` (there is no
+`/api/v1/commit` endpoint).
 
 To make sure you checkpoint exactly what you reviewed:
 
@@ -322,7 +324,7 @@ and `/help <command>` for details.
 
 | Command | Side | What it does |
 |---|---|---|
-| `/help [command] [--all]` | — | Commands grouped as Session / Inspect / Run / Sync / Remote Git. `--all` adds deprecated and reserved names. |
+| `/help [command] [--all]` | — | Commands grouped as Session / Inspect / Run / Sync / Remote Git. `--all` also lists hidden commands. |
 | `/info` | — | Connection (URL, TLS state), client/server/API versions, server start time, project, local path, agent readiness, limits. |
 | `/doctor [--json]` | both | Ordered health checks with a fix for each problem. See [Troubleshooting](#troubleshooting). |
 | `/projects` | remote (read) | List the projects the server exposes (names only, never server paths), each with the local clone it maps to or `(no local mapping)`, and the one in use. |
@@ -371,8 +373,7 @@ client displays the original ungrouped list.
 `rca config` prints the effective configuration with the token masked (`--show-token` reveals it). The session itself
 also accepts `rca --plain` (or `RCA_PLAIN=1`) to use the plain prompt.
 
-Deprecated names still work in 3.x, print one line on stderr and are removed in 4.0: see
-[Migration from 2.x](#migration-from-2x).
+The legacy command names and configuration inputs were removed in 4.0; see [Migration from 2.x](#migration-from-2x).
 
 ### How a pull works
 
@@ -406,7 +407,7 @@ port = 8765
 [security]
 # Prefer RCA_TOKEN over storing the token here.
 
-[copilot]
+[agents.copilot]
 enabled = false
 runtime = "docker"                  # or "host" (no isolation)
 executable = "copilot"
@@ -453,7 +454,7 @@ max_concurrent_jobs = 1             # jobs running at once, across all projects
 ```
 
 - Each project runs **one job at a time** (its own lock). `max_concurrent_jobs` caps the total. A value above 1
-  needs `copilot.runtime = "docker"`; the host runtime is not isolated, so it is refused at startup. A job that
+  needs every enabled `[agents.<name>]` entry to use Docker; host runtime is not isolated, so it is refused. A job that
   would exceed the limit is refused with 409.
 - Project paths must be distinct repositories: the same repository twice, one inside another, or names that
   differ only in case are refused at startup.
@@ -487,8 +488,9 @@ project 'my-web'`). `/doctor` has a *Project selected* check.
 Rules:
 
 - Precedence: command-line options > `RCA_*` environment > file > defaults. Variable names are
-  `RCA_TOKEN`, `RCA_SERVER_URL`, and `RCA_<SECTION>_<KEY>` such as `RCA_SERVER_PORT`, `RCA_CLIENT_TIMEOUT`,
-  `RCA_COPILOT_ENABLED`.
+  `RCA_TOKEN`, `RCA_SERVER_URL`, and `RCA_<SECTION>_<KEY>` such as `RCA_SERVER_PORT` and `RCA_CLIENT_TIMEOUT`.
+  Agent entries are configured in `[agents.<name>]` tables; the old `RCA_COPILOT_*`
+  variables are not read.
 - Discovery order for the file: `--config`, `RCA_CONFIG`, `remote-code-assistant.toml` in the current
   directory, then the user file.
 - The token comes from `RCA_TOKEN` or `--token` at run time, or from a file written by `rca init` (readable by
@@ -499,9 +501,10 @@ Rules:
   live on different machines. With several projects the server lists `[projects.<name>] path` and the client
   maps `[projects.<name>] local_path` (see above); an entry with only `local_path` is ignored by the server, so
   one file can hold both sides.
-- Legacy 2.x configuration (`[producer]` / `[consumer]` sections, `producer_url`, `GIT_SYNC_*` variables,
-  `git-sync.toml`) still loads, prints one deprecation warning per item naming its replacement, and stops
-  working in 4.0. Do not mix old and new names for one section.
+- Legacy `[producer]` / `[consumer]` sections, `client.producer_url`, `GIT_SYNC_*`, `GIT_SYNC_CONFIG`,
+  `git-sync.toml`, and `[copilot]` configuration are not read. Use `[server]`, `[client]`, `server_url`, and
+  `[agents.<name>]` instead. `GIT_SYNC_*` is still stripped from agent child-process environments as a safety
+  measure; it is not a configuration source.
 
 ## Agent setup
 
@@ -509,36 +512,35 @@ Execution is **disabled by default**. The server administrator enables it and ch
 choose or change it. Setup details, limits and the design note are in [docs/agents.md](docs/agents.md).
 Short version:
 
-**Docker runtime (default, recommended).** Build the image once on the remote machine, enable the feature and
-give the server a fine-grained GitHub token with the *Copilot Requests* permission:
+**Docker runtime (default, recommended).** Build the image once on the remote machine, add `[agents.copilot]`
+with `enabled = true` and `runtime = "docker"` to the server config, and give the server a fine-grained GitHub
+token with the *Copilot Requests* permission:
 
 ```bash
 docker build -t rca-copilot:latest docker/copilot
-export RCA_COPILOT_ENABLED=true
 export COPILOT_GITHUB_TOKEN='<copilot-token>'
-rca server --host 0.0.0.0
+rca server --config server.toml --host 0.0.0.0
 ```
 
 ```powershell
 docker build -t rca-copilot:latest docker/copilot
-$env:RCA_COPILOT_ENABLED = 'true'
 $env:COPILOT_GITHUB_TOKEN = '<copilot-token>'
-rca server --host 0.0.0.0
+rca server --config server.toml --host 0.0.0.0
 ```
 
-**Host runtime (explicit opt-in, no isolation).** Runs the installed CLI directly in the server repository
-with the server account's own Copilot login:
+**Host runtime (no isolation).** Runs the installed CLI directly in the server repository with the server
+account's Copilot login. Configure the runtime in `[agents.<name>]`; the server requires at least one enabled
+Docker agent alongside a host-runtime agent. See [docs/agents.md](docs/agents.md) for this restriction and the
+risks before enabling it.
 
 ```bash
 copilot login                        # once, as the account that runs the server
-export RCA_COPILOT_ENABLED=true
-rca server --copilot-runtime host
+rca server --config server.toml
 ```
 
 ```powershell
 copilot login
-$env:RCA_COPILOT_ENABLED = 'true'
-rca server --copilot-runtime host
+rca server --config server.toml
 ```
 
 Then, from the client, run `/doctor` (the *Agent* line must be `ok`) and try
@@ -580,10 +582,10 @@ Run `rca doctor` first: each failing check prints the fix below.
 | A job is refused with 409 although nothing runs in this project | `execution.max_concurrent_jobs` is used up by another project. Wait, cancel that job, or raise the limit (Docker runtime only). |
 | *Local Git working tree* fails | `cd` into your local clone, or pass `--project PATH` (`client.project` in the file). |
 | *Local Git* fails | Install Git and put `git` on `PATH`. |
-| *Agent* warns: disabled on the server | Enable `[copilot]` on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
+| *Agent* warns: disabled on the server | Add an enabled `[agents.<name>]` entry on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
 | *Agent* fails: missing options | The Copilot CLI is too old. Docker: rebuild with a newer `--build-arg COPILOT_VERSION`. Host: update the executable. |
 | *Agent* fails: `COPILOT_GITHUB_TOKEN` | Set `COPILOT_GITHUB_TOKEN` in the server's environment and restart the server. |
-| *Agent* fails (host runtime) | Install the native Copilot CLI, run `copilot login` as the account running the server, or set `copilot.executable`. |
+| *Agent* fails (host runtime) | Install the native Copilot CLI, run `copilot login` as the account running the server, and set `executable` in the matching `[agents.<name>]` entry if needed. |
 | *Agent* fails (Docker runtime) | Start Docker (Linux containers) and build the image: `docker build -t rca-copilot:latest docker/copilot`. |
 | *Old backups* note | Backups from a 2.x pull remain in `.git/git-sync/backups`; nothing reads them any more. Delete them when you no longer need them. |
 | `/pull` reports conflicts (exit 4), nothing applied | Commit or stash local edits, or use `/pull --skip-conflicts` or `/pull --force` (backs up replaced files first). `/diff` shows what would be overwritten. |
@@ -605,33 +607,31 @@ Run `rca doctor` first: each failing check prints the fix below.
 
 ## Migration from 2.x
 
-| 2.x | 3.x |
-|---|---|
-| `/fetch`, `rca fetch` | `/pull`, `rca pull` (same flags) |
-| `/copilot --prompt "…"`, `rca copilot` | `/run "…"`, `rca run "…"`; the agent is an argument (`--agent copilot`, the default) |
-| `/job <id>`, `rca job` | `/logs <id> --follow`, `rca logs <id> --follow` |
-| `/jobs` | `/jobs` (and `/jobs <id>` for details) |
-| `/cd`, `rca … --project NAME` (selecting a remote project) | `/use`, `rca use` |
-| `/commit -m "…"`, `rca commit` | In 3.0–3.1 use `/checkpoint` for remote commits; in 3.2 `/commit` commits only the last pull's paths locally. |
-| Remote `POST /api/v1/commit` | `POST /api/v1/checkpoint` (the old path still answers, with a `Deprecation` header). |
-| Exit code 3 for conflicts, 4 for server errors | Conflicts are **4**; unreachable server or rejected token is **3** |
-| `.git/git-sync/backups` | `.git/rca/backups` |
-| `[producer]` / `[consumer]`, `producer_url`, `GIT_SYNC_*` | `[server]` / `[client]`, `server_url`, `RCA_*` |
+RCA 4.0 removes the compatibility surfaces retained during the 3.x migration. Use the current names and schema:
 
-The old command names, `rca fetch|copilot|job` and `/cd` keep working throughout 3.x, are hidden from `--help`,
-print one line on stderr (for example `/fetch is deprecated; use /pull`) and are removed in 4.0. The wire API
-changes are additive only within `/api/v1`. The internal `git_sync` Python package no longer exists and there
-is no import shim; it was never a public API. Upgrade both machines together:
-update the checkout and run `pip install -U .` (or install the newer wheel), then reinstall if a stale `rca` script
-remains. Your existing configuration files keep working.
-See [CHANGELOG.md](CHANGELOG.md) for every change.
+| Removed input | Use instead |
+|---|---|
+| `/fetch`, `rca fetch` | `/pull`, `rca pull` |
+| `/copilot`, `rca copilot` | `/run --agent copilot`, `rca run --agent copilot` |
+| `/job <id>`, `rca job` | `/logs <id> --follow`, `rca logs <id> --follow` |
+| `/cd` or naming a remote project as a command argument | `/use NAME` in a session or `rca --use NAME COMMAND` |
+| Remote `POST /api/v1/commit` | `POST /api/v1/checkpoint` |
+| `[producer]`, `[consumer]`, `client.producer_url`, `GIT_SYNC_*`, `GIT_SYNC_CONFIG`, `git-sync.toml` | `[server]`, `[client]`, `client.server_url`, supported `RCA_*` variables, `remote-code-assistant.toml` |
+| `[copilot]`, `RCA_COPILOT_*` | `[agents.copilot]` in the server TOML file |
+
+The removed CLI names and slash commands now fail instead of printing deprecation warnings. The local `/commit`
+and `rca commit` remain the only commit command; remote commits use `/checkpoint` and the `/api/v1/checkpoint`
+endpoint. `GIT_SYNC_*` values are not loaded, though the prefix remains stripped from agent child environments
+as a defense-in-depth measure. Existing 2.x backup files under `.git/git-sync/backups` are not read; delete them
+when they are no longer needed. Upgrade the client and server together, update the checkout, and reinstall with
+`pip install -U .` (or install the newer wheel). See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Roadmap and known limitations
 
 **Known limitations**:
 
-- **Copilot is the only bundled provider.** The 3.5 multi-agent infrastructure supports registered adapters via
-  `[agents.*]`; Claude and other adapters are not bundled. See [docs/agents.md](docs/agents.md#configuring-agents-r6-35).
+- **Copilot is the only bundled provider.** The multi-agent infrastructure supports registered adapters via
+  `[agents.*]`; Claude and other adapters are not bundled. See [docs/agents.md](docs/agents.md#configuring-agents).
   Each project runs one job at a time across its agents; parallel jobs across projects require Docker.
 - **`/undo` reverses only pulls made by 3.1 or later**, and only the newest ten transactions are kept. It cannot
   restore a file whose backup you deleted.
@@ -653,7 +653,7 @@ See [CHANGELOG.md](CHANGELOG.md) for every change.
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
 | 3.4 (shipped) | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
 | 3.5 (development) | Multi-agent | `[agents.*]` configuration, modern provider contract, registry, per-provider routing and capabilities. Copilot-first; additional adapters are future work. |
-| 4.0 | Cleanup | Removal of the deprecated names, legacy configuration and `/api/v1/commit`. |
+| 4.0 (in progress) | Cleanup | Remove deprecated command aliases, legacy config inputs and `/api/v1/commit`; `/commit` is local only. |
 
 Explicitly rejected for now: web UI, database or message broker, continuous sync, server-side push,
 auto-commit, remote shell, plugin marketplace.
@@ -673,7 +673,7 @@ mypy
 - `src/remote_code_assistant/server/`: FastAPI app, job manager, agents and runtimes, capabilities.
 - `src/remote_code_assistant/sync/`, `git/`, `domain/`, `security/`: snapshots, conflict detection,
   transactional apply and undo, diffs, the Git wrapper, shared models and safety helpers.
-- `src/remote_code_assistant/config/`: models, loader and legacy-name compatibility.
+- `src/remote_code_assistant/config/`: models, loader and per-agent configuration.
 - `tests/`: unit, integration and real-server CLI tests using temporary Git repositories. No test starts a real
   agent, Docker or the network beyond loopback. Symlink tests skip when the OS does not permit symlinks.
 

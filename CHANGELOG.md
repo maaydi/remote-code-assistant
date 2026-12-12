@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.0.0] - 2026-12-12
 
 ### Added
 - R6 multi-agent infrastructure: `[agents.<name>]` / `[[agents]]` configuration, registered provider factories,
@@ -15,9 +15,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   Copilot is the built-in reference; no Claude/Gemini adapter or provider image is bundled.
 
 ### Changed
-- Legacy `[copilot]` settings and adapter methods remain compatible in 3.x with deprecation warnings.
+- Legacy agent adapter method wrappers remain available for 3.x integrations with deprecation warnings.
 - Job execution, credentials, output limits, timeouts and cancellation use the selected provider.
   One active job per project and the server-wide concurrency limit apply across providers.
+
+### Removed
+- Deprecated `/fetch`, `/copilot`, `/job` and `/cd` command aliases, their CLI subcommands, and remote-project
+  positional selection. Use `/pull`, `/run --agent`, `/logs --follow`, `/use`, and the global `--use NAME` option.
+- Legacy `[producer]` / `[consumer]` settings, `client.producer_url`, `[copilot]`, `RCA_COPILOT_*`, `GIT_SYNC_*`,
+  `GIT_SYNC_CONFIG`, and `git-sync.toml` config discovery. Use `[server]`, `[client]`, `[agents.<name>]`, and
+  supported `RCA_*` settings instead.
+- `POST /api/v1/commit`. Remote checkpoints use `/api/v1/checkpoint`; local `/commit` remains the only commit
+  command.
 
 ### Fixed
 - Legacy adapters without a provider name continue to handle Copilot jobs; legacy availability checks still work.

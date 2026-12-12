@@ -5,9 +5,10 @@ This page has two parts: how to set an agent up on the server ([Setup](#setup)) 
 
 ## Setup
 
-Execution is **disabled by default**. The server administrator enables it and chooses the runtime in the server
-configuration or environment; a client cannot select the runtime in a request. Each project runs one job at a time; with several projects
-`[execution] max_concurrent_jobs` (default 1, above 1 only with the Docker runtime) caps how many run at once.
+Execution is **disabled by default** because no agents are configured. The server administrator enables an agent
+under `[agents.<name>]` and chooses its runtime; a client cannot select the runtime in a request. Each project
+runs one job at a time; `[execution] max_concurrent_jobs` (default 1, above 1 only with Docker runtimes) caps how
+many run at once.
 `rca doctor` (or `/doctor`) shows whether the agent is ready and what to fix if it is not.
 
 ### Docker runtime (default)
@@ -17,23 +18,29 @@ Linux, run the server as a non-root user who can reach the daemon). Remote Docke
 
 ```bash
 docker build -t rca-copilot:latest docker/copilot
-export RCA_COPILOT_ENABLED=true
 export COPILOT_GITHUB_TOKEN='<copilot-token>'      # fine-grained token with the "Copilot Requests" permission
-rca server
+rca server --config server.toml
+```
+
+`server.toml`:
+
+```toml
+[agents.copilot]
+enabled = true
+runtime = "docker"
 ```
 
 ```powershell
 docker build -t rca-copilot:latest docker/copilot
-$env:RCA_COPILOT_ENABLED = 'true'
 $env:COPILOT_GITHUB_TOKEN = '<copilot-token>'
-rca server
+rca server --config server.toml
 ```
 
 Give the token to the **server** environment only, never the client or a configuration file. The image installs
 the Copilot CLI version in `ARG COPILOT_VERSION` of [docker/copilot/Dockerfile](../docker/copilot/Dockerfile).
 To bump it, rebuild with `--build-arg COPILOT_VERSION=x.y.z` and run `rca doctor`: the server checks the CLI's
 `--version` and `--help` before every job and reports required options that are missing. An administrator may use
-another trusted image through `copilot.image`; it must have `copilot` on `PATH`.
+another trusted image through `[agents.copilot].image`; it must have `copilot` on `PATH`.
 
 How a Docker job runs: the project is copied into a temporary workspace **without `.git`**, and Copilot runs there
 with a read-only container root, a non-root user, dropped capabilities and no privilege escalation. Git history
@@ -48,33 +55,26 @@ A forced server kill can leave a container running; remove it with `docker rm -f
 ### Host runtime (explicit opt-in, no isolation)
 
 Runs the installed CLI **directly in the server repository** with the server account's Copilot profile and OS
-credential store. Neither Docker nor a token is needed. Log in once, interactively, as the **same OS account**
-that runs the server:
-
-```bash
-copilot login
-export RCA_COPILOT_ENABLED=true
-rca server --copilot-runtime host
-```
-
-```powershell
-copilot login
-$env:RCA_COPILOT_ENABLED = 'true'
-rca server --copilot-runtime host
-```
-
-Or in the server configuration:
+credential store. The host agent itself needs no Copilot token, but the current isolation policy also requires
+an enabled Docker-runtime agent. Log in interactively as the **same OS account** that runs the server, then
+configure the provider in `server.toml`:
 
 ```toml
-[copilot]
+[agents.copilot]
 enabled = true
 runtime = "host"
 executable = "copilot"
 ```
 
-- `--copilot-executable` or `RCA_COPILOT_EXECUTABLE` selects a native executable by name or full path. Windows
-  `.cmd`, `.bat` and `.ps1` wrappers are rejected so that prompts are never interpreted by a shell; use the
-  official native `copilot.exe`.
+```bash
+copilot login
+rca server --config server.toml
+```
+
+- The current isolation policy requires at least one enabled Docker-runtime agent alongside a host-runtime agent.
+  Host execution is not isolated; use Docker for a Copilot-only deployment.
+- Windows `.cmd`, `.bat` and `.ps1` wrappers are rejected so that prompts are never interpreted by a shell; use
+  the official native `copilot.exe`.
 - `HOME`, `USERPROFILE`, `COPILOT_HOME` and credential-store access are preserved. A Windows service or another OS
   account does not share an interactive user's login. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` take
   precedence over cached browser credentials; unset them in the server shell if browser login is intended.
@@ -88,16 +88,17 @@ executable = "copilot"
 
 ### Limits and tuning
 
-All keys are in the server's `[copilot]` section, each also available as `RCA_COPILOT_<KEY>`:
+Keys are configured per named agent in `[agents.<name>]` (or `[[agents]]`). Agent-specific environment aliases
+such as `RCA_COPILOT_ENABLED` are not supported; use the TOML table. With no `agents` entries, execution is disabled.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Master switch. |
-| `runtime` | `docker` | `docker` or `host`. |
+| `enabled` | `true` | Whether this configured agent can accept jobs. |
+| `runtime` | `docker` | `docker` or `host`; unset uses Docker. |
 | `executable` | `copilot` | Host runtime: native executable name or path. |
-| `image` | `rca-copilot:latest` | Docker runtime: image. |
+| `image` | `rca-copilot:latest` for Copilot | Docker runtime: image. Other names use their per-agent default image. |
 | `timeout` / `max_timeout` | 1800 / 3600 s | Default and ceiling for `/run --timeout`. The timer starts when the process starts; preparing the workspace and checking the CLI take extra time. |
-| `allowed_tools` | `write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)` | Comma-separated Copilot permission rules. **Not a security boundary.** |
+| `allowed_tools` | `write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)` | Comma-separated provider permission rules. **Not a security boundary.** |
 | `max_output_bytes` | 2 MiB | Job output beyond this is truncated. |
 | `max_workspace_bytes`, `max_file_bytes` | 1 GiB, 100 MiB | Docker workspace limits, checked when preparing and collecting the workspace (not a live quota). |
 | `max_jobs` | 1000 | Jobs kept in memory per server run. |
@@ -133,11 +134,10 @@ POST /api/v1/agents/{agent}/execute      start a job with that agent
 GET  /api/v1/capabilities                what this server can do right now
 ```
 
-`/api/v1/agents/copilot/execute` is simply the `copilot` case of the generic route, so existing clients keep
-working. With `[agents.*]` configuration, a disabled or unconfigured name returns `409`; a configured name
-without a registered adapter cannot start a job (`400`). Legacy single-agent servers keep their unknown-name
-`404` and disabled-Copilot `503` responses. If an `agent` body field is present it must match the URL (`400`
-otherwise); omitting it keeps older clients compatible. The route chooses the adapter, never substitutes Copilot.
+`/api/v1/agents/copilot/execute` is the `copilot` case of the generic route. A disabled configured name returns
+`409`; an unknown name returns `404`; a configured name without a registered adapter cannot start a job. If an
+`agent` body field is present it must match the URL (`400` otherwise); omitting it remains valid. The route chooses
+the adapter, never substitutes Copilot.
 
 The client sends `--agent NAME` when given, and otherwise the `default_agent` the server reports in
 `/capabilities` (`copilot` for a server older than 3.0 that does not report one).
@@ -153,7 +153,7 @@ The client sends `--agent NAME` when given, and otherwise the `default_agent` th
   `?refresh=true` bypasses the cache; `/doctor` always uses it so a fix shows up immediately.
 - `started_at` is when this server process started. Job history survives restarts when persistence is enabled.
 
-## Configuring agents (R6, 3.5)
+## Configuring agents
 
 Use named TOML tables (or `[[agents]]` entries with a `name`):
 
@@ -171,13 +171,13 @@ Each entry supports `enabled`, `runtime`, `executable`, `image`, `timeout`, `max
 `max_output_bytes`, `max_workspace_bytes`, `max_file_bytes` and `max_jobs`. Names are lowercase identifiers
 starting with a letter. Enabled names must be unique; `timeout` cannot exceed `max_timeout`.
 `allowed_tools = "all"` enables Copilot's `--allow-all`; omitting it keeps the restricted default allowlist.
-An unset runtime inherits the legacy runtime default (Docker). Copilot retains `rca-copilot:latest`;
+An unset runtime uses Docker. Copilot retains `rca-copilot:latest`;
 other providers default to `ghcr.io/rca-agents/<name>:latest`. This is a naming convention, not a promise of
 published images: build or supply a real provider image.
 
-The legacy `[copilot]` section and `RCA_COPILOT_*` environment variables still load in 3.x and produce an
-equivalent agent entry, with a `DeprecationWarning`. Migrate by renaming `[copilot]` to `[agents.copilot]`;
-do not configure conflicting enabled entries in both formats. Use the new table for per-provider settings.
+4.0 no longer reads the legacy `[copilot]` section or `RCA_COPILOT_*` environment variables. Move those values
+to `[agents.copilot]`; the old `[producer]` / `[consumer]` sections, `GIT_SYNC_*` settings and `git-sync.toml`
+are not configuration inputs either. See the [4.0 migration notes](../README.md#migration-from-2x) for replacements.
 
 `GET /api/v1/agents/available?project=NAME` returns the configured enabled names as a JSON array, without
 starting any CLI or probing availability. Like capabilities, it requires authentication, `read` scope and
