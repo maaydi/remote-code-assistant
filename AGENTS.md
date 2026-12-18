@@ -178,7 +178,7 @@ src/remote_code_assistant/
 
 ### Agent Interface (Extensibility Point)
 
-RCA uses an abstract `CodingAgent` interface in [`server/agents.py`](server/agents.py):
+RCA uses an abstract `CodingAgent` interface in [`server/agents.py`](src/remote_code_assistant/server/agents.py):
 
 ```python
 class CodingAgent(ABC):
@@ -205,7 +205,7 @@ class CodingAgent(ABC):
 
 ### Agent Capabilities Endpoint
 
-[`server/capabilities.py`](server/capabilities.py) handles `GET /api/v1/capabilities`:
+[`server/capabilities.py`](src/remote_code_assistant/server/capabilities.py) handles `GET /api/v1/capabilities`:
 
 - Returns agent list with `enabled`, `available`, `version`, `runtime`, `missing_flags`, `reason`
 - Cache for 30s (bypassed with `?refresh=true`)
@@ -261,7 +261,7 @@ GET / api / v1 / capabilities  # List all agents' capabilities
 
 - Every data endpoint requires Bearer token authentication
 - `/health` is unauthenticated (only returns service name and versions)
-- Token authenticator in [`security/authentication.py`](security/authentication.py) uses constant-time comparison
+- Token authenticator in [`security/authentication.py`](src/remote_code_assistant/security/authentication.py) uses constant-time comparison
 
 ## Security Model
 
@@ -334,7 +334,7 @@ await applier.apply()  # Transactional with rollback on failure
 ### Debugging
 
 - Use `rca doctor --json` for structured diagnostics
-- Check agent readiness: `agent.status` in [`server/agents.py`](server/agents.py)
+- Check agent readiness: `agent.status` in [`server/agents.py`](src/remote_code_assistant/server/agents.py)
 - Inspect Docker containers: `docker ps | grep rca-<job-id>`
 - Enable debug logging in server config if needed
 
@@ -445,12 +445,12 @@ pip install dist/*.whl       # Install built package for testing
 4. **Coverage**: pytest-cov measures coverage for CI reports  
 
 **Configuration**:
-- [pyproject.toml](file:///home/medali/VscodeProjects/remote-code-assistant/pyproject.toml): ruff, mypy, pytest, coverage settings  
+- [pyproject.toml](pyproject.toml): ruff, mypy, pytest, coverage settings  
 - `ci/constraints-min.txt`: Minimum dependency versions for compatibility testing
 
 ## Contributing Guidelines
 
-1. Follow existing style (ruff, mypy config in [pyproject.toml](../../pyproject.toml))
+1. Follow existing style (ruff, mypy config in [pyproject.toml](pyproject.toml))
 2. Add tests for new functionality
 3. Update documentation in [`docs/`](docs/)
 4. Pin dependencies in [`ci/constraints-min.txt`](ci/constraints-min.txt) for compatibility testing
