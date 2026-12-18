@@ -1,15 +1,16 @@
-# Operating RCA as a service (3.3, multi-project 3.4)
+# Operating RCA v4 as a service
 
 ## Persistence
 
 Jobs and their logs survive a restart. State lives outside the served project:
 
-- default: `%LOCALAPPDATA%\remote-code-assistant\state\<project>` (Windows) or
-  `$XDG_STATE_HOME/remote-code-assistant/<project>` (default `~/.local/state`);
+- default: `%LOCALAPPDATA%\remote-code-assistant\<project>-<hash>` on Windows or
+  `$XDG_STATE_HOME/remote-code-assistant/<project>-<hash>` on Linux and macOS (`XDG_STATE_HOME` defaults to
+  `~/.local/state`). The hash comes from the resolved repository path;
 - override with `rca server --state-dir DIR` or `[server] state_dir`;
 - layout: `jobs.jsonl` (append-only, last record per job wins) and `logs/<job-id>.log`.
 
-With several projects (3.4) each project keeps its own jobs and logs:
+With several projects, each project keeps its own jobs and logs:
 
 - no `state_dir`: every project uses its default folder above (named after its repository folder), and the
   audit log goes to a `server-<hash>` folder next to them;
@@ -44,20 +45,21 @@ Scopes: `read` (projects, capabilities, jobs, sync, changes), `run` (execute, ca
 on create or rotate; the file holds SHA-256 digests (mode 0600). The server re-reads the
 file when it changes, so create, rotate and revoke need no restart. Missing scope gives 403.
 
-`--projects` (3.4) limits a token to the named projects on a multi-project server; without it the token reaches
+`--projects` limits a token to the named projects on a multi-project server; without it the token reaches
 all of them, as does `RCA_TOKEN`. A limited token sees only its projects in `/projects` and gets 403 for the
 others. Rotating keeps the projects. `rca token list` shows them.
 
 ## Several projects
 
-List repositories as `[projects.<name>] path = "..."` entries (see the README, *Several projects on one server*).
+List repositories as `[projects.<name>] path = "..."` entries (see
+[Several projects on one server](../README.md#several-projects-on-one-server)).
 Each project has its own job lock; `[execution] max_concurrent_jobs` (default 1) bounds jobs running at once across
 projects and may exceed 1 only when all enabled agents use the Docker runtime. A job refused because the limit is used up
 answers 409. `/info` shows the limit as `N jobs at once`.
 
 ## Several agents
 
-Configure `[agents.<name>]` entries as described in [agents.md](agents.md#configuring-agents-r6-35).
+Configure `[agents.<name>]` entries as described in [Configuring agents](agents.md#configuring-agents).
 Copilot is the built-in adapter; additional providers require registered factories before startup.
 Every project gets its own adapters and runtimes. Jobs of different providers share that project's history,
 idempotency keys and single-job lock, plus the server-wide concurrency limit. Changing providers does not

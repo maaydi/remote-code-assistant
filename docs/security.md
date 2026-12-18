@@ -4,10 +4,10 @@ Read this before exposing a server. To report a vulnerability privately, see [..
 
 ## Who is trusted
 
-Remote Code Assistant lets an authenticated client **run a coding agent on the server machine** and read the
-resulting file changes. A client token is therefore equivalent to remote code execution on the server account,
-limited only by the runtime you chose. There is one trust level: whoever holds the token can read the exposed
-repository, start and cancel jobs, and create checkpoints. Scoped tokens are planned (3.3).
+RCA v4 separates access into `read`, `run`, and `checkpoint` [token scopes](operations.md#tokens-and-scopes).
+Tokens can also be limited to named projects. The shared `RCA_TOKEN` grants every scope on every project.
+A token with `run` access can start a coding agent with the permissions of the selected runtime, so grant
+that scope only to clients you trust to run code in that environment.
 
 ## What the product guarantees
 

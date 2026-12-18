@@ -63,6 +63,10 @@ def _options(local, url):
     return ["--server", url, "--project", str(local), "--token", TOKEN]
 
 
+def _strip_ansi(output: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
+
+
 def _changes(remote):
     write(remote, "README.md", "updated\n")
     write(remote, "new.bin", bytes(range(256)))
@@ -208,8 +212,9 @@ def test_scriptable_commands_reject_removed_remote_project_positionals(live_rca)
     _, local, url = live_rca
     result = runner.invoke(app, [*_options(local, url), "status", "other"])
     assert result.exit_code == 2
-    assert "Usage: remote-code-assistant status" in result.output
-    assert "deprecated" not in result.output.lower()
+    output = _strip_ansi(result.output)
+    assert "Usage: remote-code-assistant status" in output
+    assert "deprecated" not in output.lower()
 
 
 def test_status_marks_each_change_with_its_local_presence_and_writes_nothing(live_rca):
@@ -316,8 +321,7 @@ def test_help_screens_use_the_new_vocabulary_and_hide_deprecated_names(live_rca)
     _, local, url = live_rca
     top = runner.invoke(app, ["--help"])
     assert top.exit_code == 0
-    # CI forces colour, so Rich wraps the box characters in ANSI escapes.
-    top_help = re.sub(r"\x1b\[[0-9;]*m", "", top.output)
+    top_help = _strip_ansi(top.output)
     for name in (
         "pull",
         "diff",

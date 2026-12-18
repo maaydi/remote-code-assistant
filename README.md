@@ -12,7 +12,7 @@
 - [Agent setup](#agent-setup)
 - [Security model](#security-model)
 - [Troubleshooting](#troubleshooting)
-- [Migration from 2.x](#migration-from-2x)
+- [Upgrading to v4](#upgrading-to-v4)
 - [Roadmap and known limitations](#roadmap-and-known-limitations)
 - [Development](#development)
 
@@ -21,6 +21,8 @@
 **Remote Code Assistant (RCA)** lets you drive a coding agent (GitHub Copilot CLI today) that is installed on a
 **remote machine** from the terminal of a **local machine** that has no agent installed, and bring the agent's
 changes back into your **local Git clone** for review and commit.
+
+This guide covers **RCA v4**. The HTTP API is still **v1**.
 
 ```text
   LOCAL machine (rca client)                         REMOTE machine (rca server)
@@ -78,7 +80,8 @@ install the optional extra instead: `pip install ".[tui]"`. Without it the sessi
 
 ### 2. Remote machine: create the configuration and start the server
 
-Each server exposes **one Git repository** (see [limitations](#roadmap-and-known-limitations)).
+This quick start exposes one Git repository. To serve more than one, see
+[Several projects on one server](#several-projects-on-one-server).
 
 Linux / macOS:
 
@@ -242,7 +245,7 @@ With the `[tui]` extra installed, an interactive session gets:
 | History | Up/Down, Ctrl+R search, and grey suggestions from earlier lines. Kept in `history` next to your configuration file (user-only permissions where the OS supports it). Set `RCA_NO_HISTORY=1` to keep nothing. |
 | Completion | Tab completes commands, `--options`, job ids (from the server) and the project name. Hidden commands are not offered. |
 | Multi-line prompts | Enter submits, unless a quote is still open or the line ends in `\`: then it adds a line. `Esc` then `Enter` (or Ctrl+J) adds a line anywhere. A `\` at the end of a line joins it to the next like a shell does; a newline inside quotes stays part of the prompt. Ctrl+C drops the entry. |
-| Status bar | Project · server URL · the running job (or "no job running"), refreshed every few seconds; it turns red when the server stops answering. |
+| Status bar | Project · server URL · the running job (or "no job running"), refreshed every few seconds. For a project with agent execution disabled, it shows "agent execution disabled" and checks server health instead of polling jobs. It turns red when the server stops answering. |
 | Tables | `/jobs` prints a table. |
 
 Prompts are written in quotes, so a long task is: `/run "Implement the plan` ⏎ `Then run the tests"` ⏎. Piped
@@ -373,7 +376,7 @@ client displays the original ungrouped list.
 `rca config` prints the effective configuration with the token masked (`--show-token` reveals it). The session itself
 also accepts `rca --plain` (or `RCA_PLAIN=1`) to use the plain prompt.
 
-The legacy command names and configuration inputs were removed in 4.0; see [Migration from 2.x](#migration-from-2x).
+The legacy command names and configuration inputs were removed in 4.0; see [Upgrading to v4](#upgrading-to-v4).
 
 ### How a pull works
 
@@ -433,7 +436,7 @@ verify_tls = true
 implement = "Implement task {task}, run its tests, and fix failures."
 ```
 
-### Several projects on one server (3.4)
+### Several projects on one server
 
 A server exposes several repositories by listing them as `[projects.<name>]` entries with a `path`. The name is
 what clients see; the path never leaves the server. `[server].project` stays as the shorthand for a single
@@ -605,9 +608,10 @@ Run `rca doctor` first: each failing check prints the fix below.
 | A job is stuck after a forced server kill | A Docker job can leave a container running: `docker rm -f rca-<job-id>`. |
 | Wrong `rca` runs, or an old entry point fails | Reinstall (`pip install -e .`) so the generated `rca` script matches the package. |
 
-## Migration from 2.x
+## Upgrading to v4
 
-RCA 4.0 removes the compatibility surfaces retained during the 3.x migration. Use the current names and schema:
+RCA v4 removes legacy commands and settings from 2.x and 3.x. Upgrade both the client and the server, and use the
+current names and schema:
 
 | Removed input | Use instead |
 |---|---|
@@ -644,16 +648,15 @@ when they are no longer needed. Upgrade the client and server together, update t
   permissions other than the executable bit are not transferred. Snapshots are held in memory and are not meant
   for multi-GiB transfers.
 
-**Roadmap** (3.1 through 3.4 shipped; 3.5 infrastructure is implemented in the current development tree):
+**Release milestones** (see the [changelog](CHANGELOG.md) for details):
 
 | Release | Theme | Contents |
 |---|---|---|
-| 3.1 (shipped) | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
-| 3.2 (shipped) | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a local, offline `/commit`; prompt templates (`/run @implement task=T001`). |
+| 4.0.0 (current) | Multi-agent and cleanup | `[agents.*]` configuration, registered provider adapters, and per-provider routing and capabilities. Copilot is the only bundled provider. Legacy aliases, settings and `/api/v1/commit` were removed; `/commit` is local only. |
+| 3.4 | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
-| 3.4 (shipped) | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
-| 3.5 (development) | Multi-agent | `[agents.*]` configuration, modern provider contract, registry, per-provider routing and capabilities. Copilot-first; additional adapters are future work. |
-| 4.0 (in progress) | Cleanup | Remove deprecated command aliases, legacy config inputs and `/api/v1/commit`; `/commit` is local only. |
+| 3.2 | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a local, offline `/commit`; prompt templates (`/run @implement task=T001`). |
+| 3.1 | Comfortable terminal and review | `prompt_toolkit` session (history, completion, multi-line prompts, status toolbar) as the optional `[tui]` extra; `/diff` before pulling; SSE log streaming with polling fallback; `/undo` of the last pull. |
 
 Explicitly rejected for now: web UI, database or message broker, continuous sync, server-side push,
 auto-commit, remote shell, plugin marketplace.

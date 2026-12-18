@@ -1,7 +1,7 @@
-# Agents: setup, limits and design
+# Agents in RCA v4: setup, limits and design
 
-This page has two parts: how to set an agent up on the server ([Setup](#setup)) and how the code is organised
-([What exists in 3.0](#what-exists-in-30)). The threat model is in [security.md](security.md).
+This page covers [server setup](#setup) and [provider interfaces](#provider-and-execution-interfaces).
+The threat model is in [security.md](security.md).
 
 ## Setup
 
@@ -101,10 +101,10 @@ such as `RCA_COPILOT_ENABLED` are not supported; use the TOML table. With no `ag
 | `allowed_tools` | `write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)` | Comma-separated provider permission rules. **Not a security boundary.** |
 | `max_output_bytes` | 2 MiB | Job output beyond this is truncated. |
 | `max_workspace_bytes`, `max_file_bytes` | 1 GiB, 100 MiB | Docker workspace limits, checked when preparing and collecting the workspace (not a live quota). |
-| `max_jobs` | 1000 | Jobs kept in memory per server run. |
+| `max_jobs` | 1000 | Job history limit. |
 
-Jobs, idempotency keys and logs are in memory and cleared when the server restarts. Supply `--idempotency-key`
-when retrying an uncertain `/run` submission so that it is not started twice.
+Jobs, idempotency keys and logs survive restarts by default (see [Persistence](operations.md#persistence)).
+Supply `--idempotency-key` when retrying an uncertain `/run` submission so that it is not started twice.
 
 ### Per-job permissions and Fusion effort
 
@@ -177,7 +177,7 @@ published images: build or supply a real provider image.
 
 4.0 no longer reads the legacy `[copilot]` section or `RCA_COPILOT_*` environment variables. Move those values
 to `[agents.copilot]`; the old `[producer]` / `[consumer]` sections, `GIT_SYNC_*` settings and `git-sync.toml`
-are not configuration inputs either. See the [4.0 migration notes](../README.md#migration-from-2x) for replacements.
+are not configuration inputs either. See [Upgrading to v4](../README.md#upgrading-to-v4) for replacements.
 
 `GET /api/v1/agents/available?project=NAME` returns the configured enabled names as a JSON array, without
 starting any CLI or probing availability. Like capabilities, it requires authentication, `read` scope and
