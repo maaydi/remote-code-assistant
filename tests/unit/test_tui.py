@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("prompt_toolkit")
 
-from conftest import TOKEN, make_service  # noqa: E402
+from conftest import TOKEN, FakeAgent, copilot_agent_config, make_service  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from prompt_toolkit.completion import CompleteEvent  # noqa: E402
 from prompt_toolkit.document import Document  # noqa: E402
@@ -23,6 +23,8 @@ from remote_code_assistant.client.http import HttpClient  # noqa: E402
 from remote_code_assistant.domain.exceptions import ServerUnavailableError  # noqa: E402
 from remote_code_assistant.models import ClientMetadata, JobResponse  # noqa: E402
 from remote_code_assistant.server.api import create_app  # noqa: E402
+from remote_code_assistant.server.jobs import JobManager  # noqa: E402
+from remote_code_assistant.server.projects import ProjectRegistry, ProjectRuntime  # noqa: E402
 
 
 @pytest.fixture
@@ -137,6 +139,10 @@ def test_activity_tracks_the_running_job_and_server_reachability(context, monkey
     assert activity.running is None
     activity.jobs = [job("a" * 32, "completed"), job("b" * 32, "pending")]
     assert activity.running.id == "b" * 32
+    capabilities = context.connection.capabilities()
+    context.capabilities = capabilities.model_copy(
+        update={"agents": [capabilities.agents[0].model_copy(update={"enabled": True})]},
+    )
 
     def down():
         raise ServerUnavailableError("offline")
@@ -145,6 +151,38 @@ def test_activity_tracks_the_running_job_and_server_reachability(context, monkey
     activity.refresh()
     assert activity.reachable is False
     assert activity.jobs  # the last known list stays usable for completion
+
+
+def test_activity_checks_health_without_polling_jobs_when_execution_is_disabled(repo, monkeypatch):
+    service = make_service(repo)
+    enabled = copilot_agent_config(enabled=True)
+    jobs = JobManager(service, FakeAgent(repo), enabled, None, name="active")
+    app = create_app(ProjectRegistry([
+        ProjectRuntime("sync-only", service),
+        ProjectRuntime("active", service, jobs, enabled),
+    ]), TOKEN)
+    requests = []
+    with TestClient(app) as api, HttpClient(
+        "http://testserver", TOKEN, metadata=ClientMetadata(project="sync-only"), http_client=api,
+    ) as connection:
+        api.event_hooks["response"].append(lambda response: requests.append(
+            (response.request.url.path, response.status_code),
+        ))
+        context = CommandContext(connection, repo, default_registry(), capabilities=connection.capabilities())
+        activity = tui.Activity(context)
+        requests.clear()
+        activity.refresh()
+        activity.refresh()
+        assert requests == [("/health", 200), ("/health", 200)]
+        assert "agent execution disabled" in toolbar_text(context, activity, monkeypatch)
+
+        connection.metadata.project = "active"
+        context.capabilities = None
+        requests.clear()
+        activity.refresh()
+        activity.refresh()
+        assert requests == [("/api/v1/capabilities", 200), ("/api/v1/jobs", 200), ("/api/v1/jobs", 200)]
+        assert "no job running" in toolbar_text(context, activity, monkeypatch)
 
 
 def test_activity_refreshes_in_the_background_and_stops(context):

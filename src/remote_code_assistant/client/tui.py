@@ -27,7 +27,7 @@ from remote_code_assistant.cli import output
 from remote_code_assistant.client.commands.jobs import TERMINAL, short_id
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.config.paths import config_home
-from remote_code_assistant.domain.exceptions import RcaError
+from remote_code_assistant.domain.exceptions import RcaError, ServerNotFoundError
 from remote_code_assistant.models import JobResponse
 
 HISTORY_ENV_OFF = "RCA_NO_HISTORY"
@@ -68,6 +68,8 @@ class Activity:
         self.context = context
         self.jobs: list[JobResponse] = []
         self.reachable = True
+        self._project = context.project
+        self._execution_enabled: bool | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -75,12 +77,43 @@ class Activity:
     def running(self) -> JobResponse | None:
         return next((job for job in self.jobs if job.status not in TERMINAL), None)
 
+    @property
+    def execution_disabled(self) -> bool:
+        return self._project == self.context.project and self._execution_enabled is False
+
+    def _check_execution(self, project: str | None) -> bool:
+        capabilities = self.context.capabilities
+        if capabilities is None or capabilities.project != project:
+            try:
+                capabilities = self.context.connection.capabilities()
+            except ServerNotFoundError:
+                return True  # Older servers may support jobs without advertising capabilities.
+        return any(agent.enabled for agent in capabilities.agents)
+
     def refresh(self) -> None:
+        project = self.context.project
+        if project != self._project:
+            self._project = project
+            self._execution_enabled = None
+            self.jobs = []
         try:
-            self.jobs = self.context.connection.jobs().jobs
-            self.reachable = True
+            if self._execution_enabled is None:
+                enabled = self._check_execution(project)
+                if project != self.context.project:
+                    return
+                self._execution_enabled = enabled
+            if self._execution_enabled:
+                jobs = self.context.connection.jobs().jobs
+                if project == self.context.project:
+                    self.jobs = jobs
+            else:
+                self.context.connection.health()
         except RcaError:
-            self.reachable = False
+            if project == self.context.project:
+                self.reachable = False
+        else:
+            if project == self.context.project:
+                self.reachable = True
 
     def start(self, interval: float = REFRESH_SECONDS) -> None:
         def loop() -> None:
@@ -209,6 +242,8 @@ def toolbar(context: CommandContext, activity: Activity) -> FormattedText:
     if not activity.reachable:
         parts.append("server not answering")
         style = "class:bottom-toolbar.off"
+    elif activity.execution_disabled:
+        parts.append("agent execution disabled")
     elif job is not None:
         parts.append(f"job {short_id(job.id)} {job.status}")
         style = "class:bottom-toolbar.busy"

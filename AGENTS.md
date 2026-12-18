@@ -338,9 +338,9 @@ await applier.apply()  # Transactional with rollback on failure
 - Inspect Docker containers: `docker ps | grep rca-<job-id>`
 - Enable debug logging in server config if needed
 
-## Migration Notes (2.x → 4.0)
+## Upgrading to v4
 
-See [CHANGELOG.md](../../CHANGELOG.md). Key changes:
+See [Upgrading to v4](README.md#upgrading-to-v4) and [CHANGELOG.md](CHANGELOG.md). Key changes:
 
 - Agent abstraction introduced (`CodingAgent` interface)
 - Host runtime added for dedicated accounts
@@ -470,10 +470,7 @@ Run `rca doctor`. Common issues:
 - Increase `timeout` in server config
 - Review agent output with `/logs <job-id> --follow`
 
-## Roadmap
+## Release status
 
-See [ROADMAP.md](docs/roadmap.md) for future plans. Current items:
-
-- **R6**: Agent interface redesign (remove provider-specific coupling)
-- Scoped tokens (3.3)
-- Rate limiting and audit logging (3.3)
+RCA v4 includes the provider interface redesign, scoped tokens, rate limiting, and audit logging.
+See the [README](README.md#roadmap-and-known-limitations) for release milestones and current limitations.
