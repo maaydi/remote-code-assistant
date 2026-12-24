@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 import pytest
 import uvicorn
-from conftest import TOKEN, FakeAgent, copilot_agent_config, git, make_service, tree_snapshot, write
+from conftest import TOKEN, FakeAgent, commit_all, copilot_agent_config, git, make_service, tree_snapshot, write
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -123,6 +123,90 @@ def test_scriptable_pull_uses_same_dry_run_and_apply_flow(live_rca):
     assert applied.exit_code == 0, applied.output
     assert "[local] applied 4 change(s). Review with git diff" in applied.output
     assert tree_snapshot(local) == tree_snapshot(remote)
+
+
+def test_import_commits_replays_a_linear_series_and_can_follow_up(live_rca):
+    remote, local, url = live_rca
+    git(remote, "config", "user.name", "Remote Author")
+    git(remote, "config", "user.email", "remote@example.com")
+    write(local, "local.txt", "local branch work\n")
+    commit_all(local, "Local work")
+    local_base = git(local, "rev-parse", "HEAD")
+
+    write(remote, "new.bin", b"\0\xff\x02")
+    commit_all(remote, "[Feature] Add binary\n\nDetails\n---\nKeep this too")
+    write(remote, "README.md", "committed edit\n")
+    commit_all(remote, "Update README")
+    remote_tip = git(remote, "rev-parse", "HEAD")
+    write(remote, "README.md", "uncommitted edit\n")
+    write(remote, "untracked.txt", "do not import\n")
+
+    options = _options(local, url)
+    missing_base = runner.invoke(app, [*options, "import-commits", "1", "--yes"])
+    assert missing_base.exit_code == 2 and "request a larger range" in missing_base.output
+    assert git(local, "rev-parse", "HEAD") == local_base
+    result = runner.invoke(app, [*options, "import-commits", "2", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "imported 2 commit(s)" in result.output
+    assert git(local, "rev-parse", "HEAD~2") == local_base
+    assert git(local, "rev-parse", "HEAD") != remote_tip
+    assert git(remote, "rev-parse", "HEAD") == remote_tip
+    author_and_message = "%an <%ae> %aI%n%B"
+    assert git(local, "log", "-2", f"--format={author_and_message}") == git(
+        remote, "log", "-2", f"--format={author_and_message}",
+    )
+    assert (local / "new.bin").read_bytes() == b"\0\xff\x02"
+    assert (local / "README.md").read_bytes() == b"committed edit\n"
+    assert not (local / "untracked.txt").exists()
+    assert git(local, "status", "--porcelain") == ""
+
+    git(remote, "add", "README.md")
+    git(remote, "commit", "-m", "Follow-up")
+    follow_up = runner.invoke(app, options, input="/import-commits 1 --yes\n/exit\n")
+    assert follow_up.exit_code == 0, follow_up.output
+    assert git(local, "log", "-1", "--format=%s").strip() == "Follow-up"
+    assert (local / "README.md").read_bytes() == b"uncommitted edit\n"
+    assert not (local / "untracked.txt").exists()
+
+
+def test_import_commits_stops_on_conflict_and_git_can_abort_the_series(live_rca):
+    remote, local, url = live_rca
+    write(local, "README.md", "local version\n")
+    commit_all(local, "Local work")
+    original = git(local, "rev-parse", "HEAD")
+    write(remote, "first.txt", "applies cleanly\n")
+    commit_all(remote, "First")
+    write(remote, "README.md", "server version\n")
+    commit_all(remote, "Conflict")
+    write(remote, "last.txt", "must not apply yet\n")
+    commit_all(remote, "Last")
+
+    result = runner.invoke(app, [*_options(local, url), "import-commits", "3", "--yes"])
+    assert result.exit_code == 4, result.output
+    assert "git cherry-pick --continue" in result.output and "git cherry-pick --abort" in result.output
+    assert git(local, "log", "-1", "--format=%s").strip() == "First"
+    assert "UU README.md" in git(local, "status", "--porcelain")
+    assert not (local / "last.txt").exists()
+    git(local, "cherry-pick", "--abort")
+    assert git(local, "rev-parse", "HEAD") == original
+    assert git(local, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_import_commits_does_not_overwrite_local_files(live_rca, ignored):
+    remote, local, url = live_rca
+    write(remote, "keep.txt", "server committed version\n")
+    commit_all(remote, "Add file")
+    if ignored:
+        (local / ".git" / "info" / "exclude").write_text("keep.txt\n", encoding="utf-8")
+    write(local, "keep.txt", "local work\n")
+    original = git(local, "rev-parse", "HEAD")
+
+    result = runner.invoke(app, [*_options(local, url), "import-commits", "1", "--yes"])
+    assert result.exit_code == 2, result.output
+    assert ("ignored local files" if ignored else "must be clean") in result.output
+    assert git(local, "rev-parse", "HEAD") == original
+    assert (local / "keep.txt").read_bytes() == b"local work\n"
 
 
 def test_deprecated_cli_fetch_command_is_removed(live_rca):

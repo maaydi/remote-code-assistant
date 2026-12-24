@@ -40,7 +40,7 @@ rca token revoke ci
 rca token list
 ```
 
-Scopes: `read` (projects, capabilities, jobs, sync, changes), `run` (execute, cancel),
+Scopes: `read` (projects, capabilities, jobs, sync, changes, recent Git commits), `run` (execute, cancel),
 `checkpoint` (checkpoint, commit). Scopes are independent. Secrets are shown once, only
 on create or rotate; the file holds SHA-256 digests (mode 0600). The server re-reads the
 file when it changes, so create, rotate and revoke need no restart. Missing scope gives 403.

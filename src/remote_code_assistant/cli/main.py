@@ -339,6 +339,17 @@ def pull(
     _selected_command(ctx, join(["/pull", *flags]))
 
 
+@app.command("import-commits", cls=UniqueOptionsCommand)
+@handle_errors
+def import_commits(
+    ctx: typer.Context,
+    count: Annotated[int, typer.Argument(help="Number of recent server commits.")],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Cherry-pick the last N server commits onto your current LOCAL branch."""
+    _selected_command(ctx, join(["/import-commits", *_flags(yes=yes), "--", str(count)]))
+
+
 @app.command("diff", cls=UniqueOptionsCommand)
 @handle_errors
 def diff(

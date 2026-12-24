@@ -4,7 +4,7 @@ import json
 import time
 
 import pytest
-from conftest import TOKEN, FakeAgent, copilot_agent_config, git, make_repo_pair, make_service, write
+from conftest import TOKEN, FakeAgent, commit_all, copilot_agent_config, git, make_repo_pair, make_service, write
 from fastapi.testclient import TestClient
 
 from remote_code_assistant.cli.main import app as cli
@@ -135,6 +135,41 @@ def test_one_project_stays_optional_and_unchanged(repos):
         assert api.get("/api/v1/status", headers=AUTH).status_code == 200
         assert api.get("/api/v1/jobs", headers=AUTH).status_code == 200
         assert api.get("/api/v1/capabilities", headers=AUTH).json()["project"] == "alpha"
+
+
+def test_commit_bundle_honors_read_scope_and_project_access(repos, tmp_path):
+    tokens_path = tmp_path / "tokens.json"
+    reader = tokens.create_token(tokens_path, "reader", "read", "alpha")
+    runner = tokens.create_token(tokens_path, "runner", "run", "alpha")
+    store = tokens.TokenStore(path=tokens_path)
+    path = "/api/v1/commits/bundle"
+    with TestClient(create_app(build(repos), None, tokens=store)) as api:
+        assert api.get(path, params={"project": "alpha", "count": 1}).status_code == 401
+        assert api.get(path, params={"project": "alpha", "count": 1}, headers=bearer(runner)).status_code == 403
+        assert api.get(path, params={"project": "beta", "count": 1}, headers=bearer(reader)).status_code == 403
+        exported = api.get(path, params={"project": "alpha", "count": 1}, headers=bearer(reader))
+        assert exported.status_code == 200, exported.text
+        assert exported.headers["Content-Type"] == "application/x-git-bundle"
+        assert exported.headers["Cache-Control"] == "no-store"
+        short = api.get(path, params={"project": "alpha", "count": 2}, headers=bearer(reader))
+        assert short.status_code == 422 and "only 1" in short.json()["detail"]
+        assert api.get(path, params={"project": "alpha", "count": 101}, headers=bearer(reader)).status_code == 422
+
+
+def test_commit_bundle_refuses_merge_commits_and_oversized_exports(repo, monkeypatch):
+    path = "/api/v1/commits/bundle"
+    with TestClient(create_app(make_service(repo), TOKEN)) as api:
+        monkeypatch.setattr("remote_code_assistant.git.history.MAX_BUNDLE_BYTES", 1)
+        oversized = api.get(path, params={"count": 1}, headers=AUTH)
+        assert oversized.status_code == 413 and "try fewer commits" in oversized.json()["detail"]
+
+        git(repo, "checkout", "-b", "topic")
+        write(repo, "topic.txt", "from topic\n")
+        commit_all(repo, "Topic work")
+        git(repo, "checkout", "main")
+        git(repo, "merge", "--no-ff", "-m", "Merge topic", "topic")
+        merge = api.get(path, params={"count": 1}, headers=AUTH)
+        assert merge.status_code == 422 and "merge commit" in merge.json()["detail"]
         assert api.get("/api/v1/status", params={"project": "beta"}, headers=AUTH).status_code == 404
 
 

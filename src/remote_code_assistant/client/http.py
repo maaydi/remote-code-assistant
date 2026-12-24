@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -25,6 +26,7 @@ from remote_code_assistant.domain.models import (
     DetailedStatus,
     HealthResponse,
 )
+from remote_code_assistant.git.history import BUNDLE_MEDIA_TYPE, MAX_BUNDLE_BYTES
 from remote_code_assistant.models import (
     AgentRequest,
     CapabilitiesResponse,
@@ -184,7 +186,7 @@ class HttpClient:
             read=None if base.read is None else max(base.read, 30.0),
         )
         headers = {"Accept": "text/event-stream", "Last-Event-ID": str(offset)}
-        try:
+        with self._transport_errors():
             path = f"/api/v1/jobs/{job_id}/stream"
             with self._http.stream(
                 "GET", path, headers=headers, timeout=timeout, params=self._scoped(path, None),
@@ -193,12 +195,6 @@ class HttpClient:
                     response.read()
                     self._raise_for_status(response)
                 yield from parse_events(response.iter_lines())
-        except httpx.TimeoutException as exc:
-            raise ServerUnavailableError(f"timed out talking to {SERVICE_LABEL} at {self.base_url}") from exc
-        except httpx.TransportError as exc:
-            raise ServerUnavailableError(
-                f"cannot reach {SERVICE_LABEL} at {self.base_url}: {exc.__class__.__name__}: {exc}"
-            ) from exc
 
     def cancel_job(self, job_id: str) -> JobResponse:
         return self._request("POST", f"/api/v1/jobs/{job_id}/cancel", JobResponse)
@@ -207,6 +203,23 @@ class HttpClient:
         # Omit the default so servers older than ``no_verify`` (whose model forbids extra fields) still accept it.
         body = request.model_dump(mode="json", exclude={"no_verify"} if not request.no_verify else None)
         return self._request("POST", "/api/v1/checkpoint", CommitResponse, json=body)
+
+    def commit_bundle(self, count: int) -> bytes:
+        path = "/api/v1/commits/bundle"
+        data = bytearray()
+        with self._transport_errors(), self._http.stream(
+            "GET", path, params=self._scoped(path, {"count": count}), headers={"Accept": BUNDLE_MEDIA_TYPE},
+        ) as response:
+            if response.status_code >= 400:
+                response.read()
+                self._raise_for_status(response)
+            if response.headers.get("Content-Type") != BUNDLE_MEDIA_TYPE:
+                raise ServerError(f"expected a Git bundle from {SERVICE_LABEL}")
+            for chunk in response.iter_bytes(chunk_size=64 * 1024):
+                if len(data) + len(chunk) > MAX_BUNDLE_BYTES:
+                    raise ServerError(f"commit bundle exceeds {MAX_BUNDLE_BYTES // (1024 * 1024)} MiB")
+                data.extend(chunk)
+        return bytes(data)
 
     # ------------------------------------------------------------- internals
     def _scoped(self, path: str, params: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -222,20 +235,25 @@ class HttpClient:
         params = self._scoped(path, kwargs.get("params"))
         if params is not None:
             kwargs["params"] = params
-        try:
+        with self._transport_errors():
             response = self._http.request(method, path, **kwargs)
-        except httpx.TimeoutException as exc:
-            raise ServerUnavailableError(f"timed out talking to {SERVICE_LABEL} at {self.base_url}") from exc
-        except httpx.TransportError as exc:
-            raise ServerUnavailableError(
-                f"cannot reach {SERVICE_LABEL} at {self.base_url}: {exc.__class__.__name__}: {exc}"
-            ) from exc
 
         self._raise_for_status(response)
         try:
             return model.model_validate_json(response.content)
         except ValidationError as exc:
             raise ServerError(f"invalid response from {SERVICE_LABEL} for {path}: {exc}") from exc
+
+    @contextmanager
+    def _transport_errors(self) -> Iterator[None]:
+        try:
+            yield
+        except httpx.TimeoutException as exc:
+            raise ServerUnavailableError(f"timed out talking to {SERVICE_LABEL} at {self.base_url}") from exc
+        except httpx.TransportError as exc:
+            raise ServerUnavailableError(
+                f"cannot reach {SERVICE_LABEL} at {self.base_url}: {exc.__class__.__name__}: {exc}"
+            ) from exc
 
     def _raise_for_status(self, response: httpx.Response) -> None:
         if response.status_code == 401:

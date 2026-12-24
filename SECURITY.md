@@ -32,9 +32,11 @@ runtime you chose**.
   security boundary**: an allowed shell command can start other commands.
 - **Secret redaction** removes literal occurrences of the configured tokens from captured job output. Encoded or
   transformed secrets cannot be reliably redacted.
-- **File application on the client** validates paths (no traversal, no writes into `.git`, no symlinked
+- **File application with `/pull`** validates paths (no traversal, no writes into `.git`, no symlinked
   directories), verifies checksums, detects conflicts, and applies transactionally. Received code is never
   executed by the client.
+- **Import commits only from a trusted server**. `/import-commits` uses Git's bundle validation and
+  cherry-pick behavior, not the `/pull` path validator. Your locally configured Git hooks and filters may run.
 - The server never pushes, never commits on its own, and exposes no generic command-execution endpoint.
   `/checkpoint` (formerly `/commit`) commits only changes the client has verified it already holds.
 

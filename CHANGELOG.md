@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [4.0.2] - 2026-12-24
+
+### Added
+- `/import-commits N` (also `rca import-commits N`) cherry-picks the last N commits from the server's `HEAD`
+  onto the current local branch, oldest first. Git preserves commit messages and authors, creating local
+  commits without pushing. `/pull` still transfers only uncommitted server changes.
+- Import requires a clean local working tree and index, a range with no merge commits, and the original parent
+  of the oldest selected commit if it has one. If Git reports a conflict, resolve and stage it, then run
+  `git cherry-pick --continue`, or run `git cherry-pick --abort` to undo the in-progress import.
+
+### Upgrade
+- Upgrade both the client and the server to 4.0.2 or later to use commit import.
+
 ## [4.0.0] - 2026-12-12
 
 ### Added
