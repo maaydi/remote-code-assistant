@@ -43,9 +43,9 @@ These guarantees always hold (they are covered by tests):
 
 1. The server never needs Git remote access and never pushes.
 2. Nothing is committed automatically, on either side.
-3. Nothing is applied to your working tree without an explicit `/pull`.
+3. Remote changes affect your working tree only when you explicitly run `/pull` or `/import-commits`.
 4. The client never sends filesystem paths; the server resolves everything.
-5. Applying remote changes is checksum-verified, conflict-aware, transactional and reversible on failure.
+5. `/pull` is checksum-verified, conflict-aware and transactional. `/import-commits` uses Git's cherry-pick recovery.
 6. The server never writes outside its project directory.
 7. There is no generic shell or command endpoint on the server.
 
@@ -236,6 +236,26 @@ had uncommitted changes when its job started, that file is listed as skipped: th
 agent's edits within a whole-file snapshot. Use `/pull` to review all current remote changes instead. If the
 server could not capture a job's starting state, `/pull --job` is refused rather than including unrelated edits.
 
+### Importing commits already made on the server
+
+Commit import requires RCA 4.0.2 or later on both the client and the server.
+
+Run `/import-commits 3` (or `rca import-commits 3`) to cherry-pick the last three commits from the server's
+current `HEAD` onto your current local branch, oldest first. Git preserves their messages, authors and author
+dates, typically giving the local commits new IDs. The server is not changed, nothing is pushed, and `/pull`
+still handles only uncommitted server changes.
+
+Start on a local branch with a clean working tree and index. Select 1–100 commits with no merge commits in
+the range. The server repository must not be a shallow clone, and the bundle is limited to 32 MiB. Your clone
+must have the original parent of the oldest selected commit, if it has one. If the parent is missing,
+request a larger linear range that reaches shared history. RCA retains the imported source history locally
+so later imports can build on it even though your branch diverges. Use `--yes` to skip the confirmation,
+not the safety checks.
+
+If Git stops on a conflict, resolve and stage it in your clone and run `git cherry-pick --continue`, or run
+`git cherry-pick --abort` to undo the in-progress import. If a commit is already applied and Git stops on an
+empty change, use `git cherry-pick --skip` or abort. `/undo` only applies to `/pull`, not commit imports.
+
 ### The comfortable terminal
 
 With the `[tui]` extra installed, an interactive session gets:
@@ -266,7 +286,7 @@ not contact the server or push. Git hooks run normally; if a hook rejects the co
 the pull remains available to retry.
 
 `/checkpoint -m "message"` creates a checkpoint on the remote server's current branch and never pushes. The
-local `/commit` is the only commit command; the remote API is `/api/v1/checkpoint` (there is no
+`/commit` command is local only; the remote API is `/api/v1/checkpoint` (there is no
 `/api/v1/commit` endpoint).
 
 To make sure you checkpoint exactly what you reviewed:
@@ -298,6 +318,7 @@ rca diff
 rca pull --job 7a48 --to-branch rca/7a48
 rca commit -m "Review job 7a48" --yes      # local only; no server options required
 rca pull --as-patch changes.patch
+rca import-commits 3 --yes
 rca undo --dry-run
 rca checkpoint -m "Implement the next task" --yes
 ```
@@ -314,7 +335,7 @@ must be supplied once each as `key=value`; quote values containing spaces. `/pro
 and required values. Templates are local configuration and are sent to the server only when invoked.
 
 Exit codes: `0` ok · `1` command failed · `2` usage or configuration error · `3` server unreachable or token
-rejected · `4` pull blocked by conflicts · `5` job failed · `6` job timed out · `7` job cancelled ·
+rejected · `4` pull or commit import blocked by conflicts · `5` job failed · `6` job timed out · `7` job cancelled ·
 `130` interrupted.
 
 When commands are piped into the session, it stops at the first failure and returns that command's exit code.
@@ -340,6 +361,7 @@ and `/help <command>` for details.
 | `/cancel <id>` | remote | Ask the server to stop a running job. |
 | `/diff [path] [--remote] [--no-untracked]` | local (read) | Unified diff of what `/pull` would change in your local files; `--remote` shows what the agent changed on the server since its last commit. Writes nothing. |
 | `/pull [--job ID] [--to-branch NAME] [--as-patch FILE] [--dry-run] [--force \| --skip-conflicts] [--yes \| -y] [--no-untracked]` | **local** (write) | Preview, confirm and apply remote changes transactionally. `--job` scopes to a retained job snapshot; `--to-branch` creates a local review branch; `--as-patch` writes a patch without applying it. |
+| `/import-commits N [--yes \| -y]` | **local** (write) | Cherry-pick the last N server commits onto your current local branch, oldest first, preserving messages and authors. |
 | `/undo [--dry-run] [--force] [--yes \| -y]` | **local** (write) | Restore your working tree to its state before the last `/pull`, from the backups it kept. Leaves files you changed since unless `--force`. No server contact. |
 | `/commit -m "msg" [--author "Name <email>"] [--yes \| -y]` | **local** (write) | Commit exactly the paths of the last pull in your clone. Hooks run; no server contact and nothing is pushed. |
 | `/checkpoint -m "msg" [--author "Name <email>"] [--no-verify] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository (`--no-verify` skips its hooks). Never pushes. |
@@ -561,8 +583,10 @@ Then, from the client, run `/doctor` (the *Agent* line must be `ok`) and try
   server with several projects never reveals a path, only names, and never lists projects a token may not use.
 - **Docker is not a hardened multi-tenant sandbox; host mode is not isolated at all**; agent tool allowlists
   are not a security boundary; secret redaction only catches literal token text.
-- **Applying files on your machine** validates paths (no traversal, no writes into `.git`, no symlinked
+- **Applying files with `/pull`** validates paths (no traversal, no writes into `.git`, no symlinked
   directories), checks checksums and conflicts, and never executes received code.
+- **Import commits only from a trusted server**. `/import-commits` uses Git to validate the bundle and
+  cherry-pick, not the `/pull` path validator. Your locally configured Git hooks and filters may run.
 
 The full threat model and the controls behind these points are in [docs/security.md](docs/security.md);
 to report a vulnerability see [SECURITY.md](SECURITY.md).
@@ -652,7 +676,8 @@ when they are no longer needed. Upgrade the client and server together, update t
 
 | Release | Theme | Contents |
 |---|---|---|
-| 4.0.0 (current) | Multi-agent and cleanup | `[agents.*]` configuration, registered provider adapters, and per-provider routing and capabilities. Copilot is the only bundled provider. Legacy aliases, settings and `/api/v1/commit` were removed; `/commit` is local only. |
+| 4.0.2 (current) | Commit import | [`/import-commits N`](#importing-commits-already-made-on-the-server) cherry-picks server commits locally without pushing. |
+| 4.0.0 | Multi-agent and cleanup | `[agents.*]` configuration, registered provider adapters, and per-provider routing and capabilities. Copilot is the only bundled provider. Legacy aliases, settings and `/api/v1/commit` were removed; `/commit` is local only. |
 | 3.4 | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |
 | 3.2 | Review-friendly workflow | `/pull --job`, `--to-branch`, `--as-patch`; a local, offline `/commit`; prompt templates (`/run @implement task=T001`). |

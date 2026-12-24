@@ -27,9 +27,9 @@ RCA enables running a coding agent (e.g., GitHub Copilot CLI) on a **remote mach
 
 1. Server never needs Git remote access; never pushes
 2. Nothing committed automatically on either side
-3. Nothing applied to working tree without explicit `/pull`
+3. No remote changes applied to the working tree without explicit `/pull` or `/import-commits`
 4. Client never sends filesystem paths
-5. Applying remote changes is checksum-verified, conflict-aware, transactional, and reversible
+5. `/pull` is checksum-verified, conflict-aware, transactional, and reversible; `/import-commits` uses Git cherry-pick
 6. Server never writes outside its project directory
 7. No generic shell or command endpoint
 
