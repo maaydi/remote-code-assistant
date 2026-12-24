@@ -6,6 +6,7 @@ from remote_code_assistant.client.commands.diff import Diff
 from remote_code_assistant.client.commands.doctor import Doctor
 from remote_code_assistant.client.commands.exit import Exit
 from remote_code_assistant.client.commands.help import Help
+from remote_code_assistant.client.commands.import_commits import ImportCommits
 from remote_code_assistant.client.commands.info import Info
 from remote_code_assistant.client.commands.jobs import Cancel, Jobs, Logs
 from remote_code_assistant.client.commands.projects import Projects
@@ -34,6 +35,7 @@ def default_registry() -> CommandRegistry:
             Prompts(),
             Cancel(),
             Pull(),
+            ImportCommits(),
             Diff(),
             Undo(),
             Commit(),

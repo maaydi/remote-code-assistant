@@ -5,15 +5,17 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from logging import getLogger
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from remote_code_assistant import __version__
 from remote_code_assistant.config import AgentConfig, Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError, GitCommandError
 from remote_code_assistant.domain.models import ChangeSet
+from remote_code_assistant.git.history import BUNDLE_MEDIA_TYPE, MAX_IMPORT_COMMITS, BundleTooLargeError, export_bundle
 from remote_code_assistant.models import (
     AgentRequest,
     CapabilitiesResponse,
@@ -39,6 +41,8 @@ from remote_code_assistant.server.projects import (
 from remote_code_assistant.server.stream import job_events
 from remote_code_assistant.server.sync_app import create_sync_app
 from remote_code_assistant.sync.snapshot_service import SnapshotService
+
+log = getLogger(__name__)
 
 
 def create_app(
@@ -170,6 +174,19 @@ def create_app(
     run_in_body = require(RUN, project=False)
     run_in_query = require(RUN)
     checkpoints = require(CHECKPOINT, project=False)
+
+    @app.get("/api/v1/commits/bundle", response_class=Response, dependencies=read)
+    def commit_bundle(http: Request, count: int = Query(ge=1, le=MAX_IMPORT_COMMITS)) -> Response:
+        try:
+            bundle = export_bundle(current(http).root, count)
+        except ConfigurationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except BundleTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except (GitCommandError, OSError) as exc:
+            log.exception("could not export commits for project %s", current(http).name)
+            raise HTTPException(status_code=500, detail="could not export Git commits") from exc
+        return Response(bundle, media_type=BUNDLE_MEDIA_TYPE, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/agents/available", response_model=list[str], dependencies=read)
     def list_available_agents(http: Request) -> list[str]:
