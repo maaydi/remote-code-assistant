@@ -8,16 +8,19 @@ from pathlib import Path
 from remote_code_assistant.cli.common import warn
 from remote_code_assistant.config import AgentConfig, Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
-from remote_code_assistant.server.agents import _FACTORIES, AgentRegistry, create_agent_instance
+from remote_code_assistant.server.agents import (
+    _FACTORIES,
+    AgentRegistry,
+    create_agent_instance,
+    provider_token_vars,
+    resolve_agent_token,
+    resolve_default_agent,
+)
 from remote_code_assistant.server.jobs import JobManager, JobSlots
 from remote_code_assistant.server.operations import Operations
 from remote_code_assistant.server.projects import ProjectRuntime, ProjectSpec
 from remote_code_assistant.server.runtime import create_runtime
 from remote_code_assistant.sync.snapshot_service import SnapshotService
-
-
-def _token_env(name: str) -> str:
-    return "COPILOT_GITHUB_TOKEN" if name == "copilot" else f"{name.upper()}_TOKEN"
 
 
 class RuntimeFactory:
@@ -41,16 +44,21 @@ class RuntimeFactory:
                 f"Unknown agent type: {', '.join(unknown)}; register a provider adapter before startup"
             )
         self.agent_tokens: dict[str, str | None] = {}
+        self.agent_token_envs: dict[str, str] = {}
+        self.extra_secrets: list[str] = []
         for name, execution in self.agent_settings.items():
-            token = os.environ.get(_token_env(name))
             if execution.runtime == "host":
                 warn(
                     f"{name} host execution has no isolation: the agent can access the "
                     "server account's files, credentials, Git metadata, and network."
                 )
-                if name == "copilot":
-                    token = token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+            token, token_env = resolve_agent_token(name, runtime=execution.runtime)
             self.agent_tokens[name] = token
+            self.agent_token_envs[name] = token_env
+            for variable in provider_token_vars(name, runtime=execution.runtime):
+                value = os.environ.get(variable)
+                if value:
+                    self.extra_secrets.append(value)
         if self.configs:
             root = projects_root.resolve()
             for path in (settings.config_file, settings.server.tls_cert, settings.server.tls_key):
@@ -68,23 +76,31 @@ class RuntimeFactory:
             cache_ttl_seconds=server.cache_ttl_seconds,
         )
         jobs = None
+        default: str | None = None
         if self.configs:
-            forbidden = tuple(value for value in (self.secret, *self.agent_tokens.values()) if value)
+            forbidden = tuple(
+                dict.fromkeys(
+                    value for value in (self.secret, *self.agent_tokens.values(), *self.extra_secrets) if value
+                )
+            )
             registry = AgentRegistry()
             for config in self.configs:
                 execution = self.agent_settings[config.name]
                 runtime = create_runtime(
-                    service.root, execution, forbidden_secrets=forbidden, token_env=_token_env(config.name),
+                    service.root, execution, forbidden_secrets=forbidden, token_env=self.agent_token_envs[config.name],
                 )
                 registry.register(create_agent_instance(config, runtime, execution), name=config.name)
-            default = "copilot" if "copilot" in self.agent_settings else self.configs[0].name
+            default = resolve_default_agent(self.agent_settings, self.settings.execution.default_agent)
             agent = registry.get(default)
             assert agent is not None
             jobs = JobManager(
                 service, agent, self.agent_settings[default], self.agent_tokens[default],
                 store=self.ops.store_for(spec), notifier=self.ops.notifier_for(spec.name), name=spec.name,
                 slots=self.slots, registry=registry, agent_settings=self.agent_settings,
-                agent_tokens=self.agent_tokens,
+                agent_tokens=self.agent_tokens, redact_secrets=forbidden,
             )
         fallback = jobs.settings if jobs is not None else AgentConfig(name="copilot", enabled=False)
-        return ProjectRuntime(spec.name, service, jobs, fallback, tuple(self.settings.agents))
+        return ProjectRuntime(
+            spec.name, service, jobs, fallback, tuple(self.settings.agents),
+            default_agent=default or self.settings.execution.default_agent,
+        )

@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remote-code-assistant"
-version = "5.0.0"
+version = "6.0.0"
 description = "Run a coding agent on a remote machine from your local terminal and pull its changes into your local Git clone."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "Remote Code Assistant contributors"}]
-keywords = ["git", "coding-agent", "github-copilot", "remote", "cli"]
+keywords = ["git", "coding-agent", "github-copilot", "claude-code", "remote", "cli"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",

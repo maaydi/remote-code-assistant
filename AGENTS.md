@@ -83,7 +83,8 @@ The Docker matrix entry point remains `ci/run-local.sh lint test`; it tests the 
 | `tests/integration/` | API and sync integration | `test_api.py`, `test_sync.py` |
 | `tests/e2e/` | End-to-end CLI tests | `test_rca_cli.py` |
 | `docs/` | Architecture documentation | `agents.md`, `security.md` |
-| `docker/copilot/` | Docker runtime image | `Dockerfile` |
+| `docker/copilot/` | Copilot Docker runtime image | `Dockerfile` |
+| `docker/claude/` | Claude Code Docker runtime image | `Dockerfile` |
 
 ### Main Package Modules
 
@@ -128,7 +129,7 @@ src/remote_code_assistant/
 │   └── path_validator.py     # Path validation: traversal prevention, .git rejection, symlink safety
 ├── server/                     # Server-side FastAPI application (remote machine)
 │   ├── __init__.py            # Server package init
-│   ├── agents.py              # CodingAgent ABC + CopilotAgent + runtime implementations
+│   ├── agents.py              # CodingAgent ABC + CopilotAgent + ClaudeAgent + factory/credentials
 │   ├── api.py                 # FastAPI routes with context managers and auth dependencies
 │   ├── capabilities.py        # CapabilityService: agent availability, version probe caching
 │   ├── cli.py                 # `rca server` command (FastAPI startup, TLS, lifespan handler)
@@ -499,6 +500,8 @@ Run `rca doctor`. Common issues:
 
 ## Release status
 
-RCA v5 serves every repository in a projects root (`/ls`, `/use`); v4 added the provider interface redesign,
-scoped tokens, rate limiting, and audit logging.
+RCA v6 bundles `claude` (`ClaudeAgent`, `docker/claude/Dockerfile`) alongside `copilot`, adds
+`[execution].enabled_agents` and `[execution].default_agent`, and checks only enabled agents in `/doctor`;
+v5 introduced `projects_root` (`/ls`, `/use`); v4 added the provider interface redesign, scoped tokens, rate
+limiting, and audit logging.
 See the [README](README.md#roadmap-and-known-limitations) for release milestones and current limitations.

@@ -110,6 +110,16 @@ def test_project_and_help_arguments_complete(context):
     activity = tui.Activity(context)
     assert names(complete(context, activity, "/use ")) == [context.project]
     assert "pull" in names(complete(context, activity, "/help pu"))
+    assert names(complete(context, activity, "/run --agent ")) == ["copilot", "claude"]
+    assert names(complete(context, activity, "/run --agent cl")) == ["claude"]
+    caps = context.connection.capabilities()
+    context.capabilities = caps.model_copy(update={
+        "agents": [
+            caps.agents[0].model_copy(update={"name": "claude", "enabled": True}),
+            caps.agents[0].model_copy(update={"name": "copilot", "enabled": False}),
+        ]
+    })
+    assert names(complete(context, activity, "/run --agent ")) == ["claude"]
 
 
 def test_plain_text_and_multiline_entries_are_not_completed(context):

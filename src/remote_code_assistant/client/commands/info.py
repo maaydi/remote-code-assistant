@@ -43,6 +43,19 @@ def default_agent(capabilities: CapabilitiesResponse) -> AgentCapability | None:
     return next((a for a in capabilities.agents if a.name == capabilities.default_agent), None)
 
 
+def _format_agent(agent: AgentCapability, *, is_default: bool = False) -> str:
+    dot = output.separator()
+    runtime = f" ({agent.runtime})" if agent.runtime else ""
+    suffix = " [default]" if is_default else ""
+    if not agent.enabled:
+        return f"{agent.name}{dot}disabled on the server{suffix}"
+    if not agent.available:
+        flags = f"; missing options {', '.join(agent.missing_flags)}" if agent.missing_flags else ""
+        return f"{agent.name}{runtime}{dot}not ready: {agent.reason or 'unavailable'}{flags}{suffix}"
+    version = f" {agent.version}" if agent.version else ""
+    return f"{agent.name}{version}{runtime}{dot}ready{suffix}"
+
+
 def agent_summary(capabilities: CapabilitiesResponse | None, *, project: str | None = "") -> str:
     """One line such as ``copilot 1.0.114 (docker) · ready`` for the banner and /info.
 
@@ -55,15 +68,7 @@ def agent_summary(capabilities: CapabilitiesResponse | None, *, project: str | N
     agent = default_agent(capabilities)
     if agent is None:
         return f"{capabilities.default_agent} (not configured)"
-    dot = output.separator()
-    runtime = f" ({agent.runtime})" if agent.runtime else ""
-    if not agent.enabled:
-        return f"{agent.name}{dot}disabled on the server"
-    if not agent.available:
-        flags = f"; missing options {', '.join(agent.missing_flags)}" if agent.missing_flags else ""
-        return f"{agent.name}{runtime}{dot}not ready: {agent.reason or 'unavailable'}{flags}"
-    version = f" {agent.version}" if agent.version else ""
-    return f"{agent.name}{version}{runtime}{dot}ready"
+    return _format_agent(agent)
 
 
 class Info(Command):
@@ -108,7 +113,12 @@ class Info(Command):
         others = [name for name in context.projects if name != context.project]
         if others:
             rows.append(("Others", f"{', '.join(others)}   (/use NAME to switch)"))
-        rows.append(("Agent", agent_summary(capabilities, project=context.project)))
+        if context.project is not None and capabilities is not None and len(capabilities.agents) > 1:
+            for index, agent in enumerate(capabilities.agents):
+                label = "Agents" if index == 0 else ""
+                rows.append((label, _format_agent(agent, is_default=agent.name == capabilities.default_agent)))
+        else:
+            rows.append(("Agent", agent_summary(capabilities, project=context.project)))
         if capabilities is not None:
             limits = capabilities.limits
             parallel = f"{dot}{limits.max_concurrent_jobs} jobs at once" if limits.max_concurrent_jobs > 1 else ""

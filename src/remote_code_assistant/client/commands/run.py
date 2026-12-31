@@ -35,8 +35,9 @@ class Run(Command):
             '/run "task" | @template [key=value ...] | --prompt "task" [--agent name] [--timeout seconds] '
             "[--model name] [--allow-all] [--fusion-tier standard|high|max] [--dry-run] "
             "[--idempotency-key key] [--poll] - Start an agent job on the server and "
-            "stream its output (--poll: plain polling instead of a live stream). @template runs a [prompts] entry "
-            "of your configuration (see /prompts). Example: /run @implement task=T001"
+            "stream its output (--poll: plain polling instead of a live stream). --allow-all bypasses tool "
+            "permission prompts for the job. @template runs a [prompts] entry "
+            "of your configuration (see /prompts). Example: /run @implement task=T001 --agent claude"
         )
 
     def completes(self) -> str | None:

@@ -82,7 +82,7 @@ def _read_env(env: Mapping[str, str]) -> dict[str, dict[str, Any]]:
             if (section, name) in _FILE_ONLY:
                 continue
             value = env.get(f"{ENV_PREFIX}{section.upper()}_{name.upper()}")
-            if value:
+            if value or (value == "" and (section, name) == ("execution", "enabled_agents")):
                 layer.setdefault(section, {})[name] = value
     for key, (section, name) in ENV_ALIASES.items():
         if env.get(key):
@@ -201,9 +201,7 @@ def write_settings(path: Path, settings: Settings) -> None:
             os.chmod(path, 0o600)
         with open(path, "w", encoding="utf-8", opener=_private_file) as stream:
             data = settings.model_dump(mode="json")
-            # Add agent names alongside their configs
-            agents_with_names = [{"name": agent.name, **agent.model_dump(mode="json")} for agent in settings.agents]
-            data["agents"] = agents_with_names
+            data["agents"] = settings.agent_tables()
             token_value = settings.token  # the property already unwraps SecretStr
             data["security"]["token"] = token_value
             stream.write(render_toml(data))

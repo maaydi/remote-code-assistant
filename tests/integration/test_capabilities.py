@@ -14,6 +14,7 @@ from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.server.agents import (
     AgentRegistry,
     AgentStatus,
+    ClaudeAgent,
     CodingAgent,
     CopilotAgent,
 )
@@ -226,14 +227,32 @@ def test_agent_selection_preserves_project_lock_idempotency_and_provider_limits(
 
 
 def test_capabilities_report_disabled_and_unregistered_providers_without_probing(repo):
-    configs = [AgentConfig(name="claude"), AgentConfig(name="gemini", enabled=False)]
+    configs = [AgentConfig(name="codex"), AgentConfig(name="gemini", enabled=False)]
     with TestClient(create_app(make_service(repo), TOKEN, agents=configs)) as api:
         response = capabilities(api)
-    assert response["default_agent"] == "claude"
+    assert response["default_agent"] == "codex"
     by_name = {agent["name"]: agent for agent in response["agents"]}
-    assert by_name["claude"]["enabled"] and not by_name["claude"]["available"]
-    assert "no adapter" in by_name["claude"]["reason"]
+    assert by_name["codex"]["enabled"] and not by_name["codex"]["available"]
+    assert "no adapter" in by_name["codex"]["reason"]
     assert not by_name["gemini"]["enabled"] and not by_name["gemini"]["available"]
+
+
+def test_capabilities_report_claude_short_version_and_missing_token(repo):
+    claude_help = "--print --no-session-persistence --permission-prompts --allowedTools"
+    cfg = AgentConfig(name="claude", runtime="docker").execution_settings()
+    runtime = FakeRuntime(version="2.1.334 (Claude Code)", help_text=claude_help, requires_token=True)
+    manager = JobManager(make_service(repo), ClaudeAgent(runtime, cfg), cfg, None)
+    with TestClient(create_app(make_service(repo), TOKEN, jobs=manager, agents=[cfg])) as api:
+        [agent] = capabilities(api)["agents"]
+    assert agent["name"] == "claude"
+    assert agent["version"] == "2.1.334"
+    assert agent["available"] is False
+    assert "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN" in agent["reason"]
+
+    manager_ready = JobManager(make_service(repo), ClaudeAgent(runtime, cfg), cfg, "sk-ant-ok")
+    with TestClient(create_app(make_service(repo), TOKEN, jobs=manager_ready, agents=[cfg])) as api:
+        [ready] = capabilities(api)["agents"]
+    assert ready["available"] is True and ready["version"] == "2.1.334"
 
 
 def test_execute_rejects_disabled_agent_with_conflict(repo):

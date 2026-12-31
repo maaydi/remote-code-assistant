@@ -19,9 +19,15 @@ def config_home() -> Path:
 DEFAULT_REGISTRY_IMAGE = "ghcr.io/rca-agents"
 
 
+BUNDLED_AGENT_IMAGES: dict[str, str] = {
+    "copilot": "rca-copilot:latest",
+    "claude": "rca-claude:latest",
+}
+
+
 def get_default_agent_image(name: str) -> str:
-    """Keep the built-in Copilot image; other providers supply or build their own images."""
-    return "rca-copilot:latest" if name == "copilot" else f"{DEFAULT_REGISTRY_IMAGE}/{name}:latest"
+    """Keep built-in agent images; other providers supply or build their own images."""
+    return BUNDLED_AGENT_IMAGES.get(name, f"{DEFAULT_REGISTRY_IMAGE}/{name}:latest")
 
 
 def user_config_path() -> Path:

@@ -60,14 +60,17 @@ answers 409. `/info` shows the limit as `N jobs at once`.
 
 ## Several agents
 
-Configure `[agents.<name>]` entries as described in [Configuring agents](agents.md#configuring-agents).
-Copilot is the built-in adapter; additional providers require registered factories before startup.
+Configure `[agents.<name>]` entries or `[execution].enabled_agents` (and optionally `[execution].default_agent`)
+as described in [Configuring agents](agents.md#configuring-agents).
+Copilot (`copilot`) and Claude (`claude`) are built-in adapters; additional providers require registered
+factories before startup.
 Every project gets its own adapters and runtimes. Jobs of different providers share that project's history,
 idempotency keys and single-job lock, plus the server-wide concurrency limit. Changing providers does not
 bypass a running job or repository operation.
 
-Set `COPILOT_GITHUB_TOKEN` for Docker Copilot; other registered providers receive `<PROVIDER>_TOKEN`.
-Each provider must implement its own authentication/CLI behavior. Disabled entries are not initialized.
+Set `COPILOT_GITHUB_TOKEN` for Docker Copilot and `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`) for Docker
+Claude; other registered providers receive `<PROVIDER>_TOKEN`.
+Each provider implements its own authentication/CLI behavior. Disabled entries are not initialized.
 The configured agent listing requires `read` scope and project access and never runs a CLI.
 Capabilities probe enabled adapters only and cache each result for 30 seconds; refresh after fixing a CLI.
 Server configuration and TLS files must remain outside **every** served project whenever execution is enabled.

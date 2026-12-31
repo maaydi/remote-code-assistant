@@ -261,7 +261,7 @@ def run_job(
     agent: Annotated[str | None, typer.Option("--agent", help="Agent to use; default: the server's default.")] = None,
     timeout: Annotated[int | None, typer.Option("--timeout")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
-    allow_all: Annotated[bool, typer.Option("--allow-all", help="Allow all Copilot tools, paths and URLs.")] = False,
+    allow_all: Annotated[bool, typer.Option("--allow-all", help="Allow all agent tools, paths and URLs.")] = False,
     fusion_tier: Annotated[
         str | None, typer.Option("--fusion-tier", help="Fusion effort: standard, high or max.")
     ] = None,
