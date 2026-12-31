@@ -42,7 +42,7 @@ class Undo(Command):
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/undo", arguments, [flag("--dry-run"), flag("--force"), flag("--yes", "-y")])
-        service = UndoService(context.local_project)
+        service = UndoService(context.require_local_clone())
         plan = service.plan()
         if plan is None:
             output.say(output.LOCAL, "nothing to undo: no earlier /pull in this clone (or it was already undone).")

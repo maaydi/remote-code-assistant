@@ -1,19 +1,17 @@
 from remote_code_assistant.cli import output
+from remote_code_assistant.cli.common import warn
 from remote_code_assistant.client.commands.base import Command
 from remote_code_assistant.client.commands.parser import parse
 from remote_code_assistant.client.context import CommandContext
-from remote_code_assistant.client.projects import no_mapping_message
-from remote_code_assistant.domain.exceptions import ConfigurationError, RcaError
-from remote_code_assistant.git import cmd as gitcmd
+from remote_code_assistant.client.projects import check_local_clone
+from remote_code_assistant.domain.exceptions import ConfigurationError, ServerNotFoundError
 
 
 class Use(Command):
-    """Select the project the session works on.
+    """Switch the session to another of the server's projects.
 
-    With one project on the server this confirms it. With several, ``/use NAME`` switches the session to that
-    project *and* to its local clone, which the client configuration must name
-    (``[projects.NAME] local_path``): pulling one project's changes into another project's clone would be a
-    mistake that is easy to make and hard to notice.
+    The server decides whether the project exists. Its clone on this machine is ``<projects_root>/NAME``; a
+    missing clone is only a warning, because remote commands (/run, /jobs, /logs) work without one.
     """
 
     def command(self) -> str:
@@ -27,28 +25,38 @@ class Use(Command):
 
     def documentation(self) -> str:
         return (
-            "/use [project] - Select the project to work on, together with its local clone "
-            "([projects.NAME] local_path in your configuration). Without a name, confirm the current one. "
+            "/use [NAME | -] - Switch to the server's project NAME; later commands run on it, and its clone here "
+            "is <projects_root>/NAME. '-' goes back to the previous project; no argument shows the current one. "
             "Example: /use my-app"
         )
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/use", arguments, positionals=1)
-        available = context.connection.projects().projects
-        context.projects = list(available)
-        current = context.require_project()
-        wanted = parsed.positionals[0] if parsed.positionals else current
-        if wanted not in available:
-            raise ConfigurationError(f"unknown project {wanted!r}; available: {', '.join(available) or '(none)'}")
-        if wanted != current:
-            local = context.project_paths.get(wanted)
-            if local is None:
-                raise ConfigurationError(no_mapping_message(wanted))
-            try:
-                gitcmd.repo_root(local)
-            except RcaError as exc:
-                raise ConfigurationError(f"the local_path of project {wanted!r} is not usable: {exc}") from exc
-            context.connection.metadata.project = wanted
-            context.local_project = local
-            context.capabilities = None  # what the server told us (agent, limits) was about the previous project
-        output.say(output.REMOTE, f"using project {wanted!r}  ->  local {context.local_project}")
+        if not parsed.positionals:
+            self._show(context)
+            return
+        wanted = parsed.positionals[0]
+        if wanted == "-":
+            if context.previous_project is None:
+                raise ConfigurationError("no previous project to go back to")
+            wanted = context.previous_project
+        try:
+            name = context.connection.project(wanted).name
+        except ServerNotFoundError as exc:
+            raise ConfigurationError(f'no project with name "{wanted}" on the server') from exc
+        if name not in context.projects:
+            context.projects = [*context.projects, name]
+        context.select(name)
+        clone = context.projects_root / name
+        output.say(output.REMOTE, f"using {name}  ->  {clone}")
+        try:
+            check_local_clone(clone, name)
+        except ConfigurationError as exc:
+            warn(f"{exc}. /pull, /diff, /status and other local commands need it; /run, /jobs and /logs do not.")
+
+    @staticmethod
+    def _show(context: CommandContext) -> None:
+        if context.project is None:
+            output.echo("no project selected; /ls lists the server's projects, /use NAME switches to one")
+            return
+        output.echo(f"{context.project}  ->  {context.local_project}")

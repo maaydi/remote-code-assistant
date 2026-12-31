@@ -77,7 +77,7 @@ class Diff(Command):
 
     @staticmethod
     def _local(context: CommandContext, selector: str, include_untracked: bool) -> None:
-        service = PullService(context.local_project, context.connection)
+        service = PullService(context.require_local_clone(), context.connection)
         change_set = service.fetch(include_untracked=include_untracked)
         plan = service.prepare(change_set)
         for message in plan.warnings:

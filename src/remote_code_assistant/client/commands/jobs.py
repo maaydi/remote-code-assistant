@@ -221,6 +221,7 @@ class Jobs(Command):
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/jobs", arguments, positionals=1)
+        context.require_project()  # jobs belong to a project
         if parsed.positionals:
             job = context.connection.job(resolve_job_id(context, parsed.positionals[0], "/jobs"))
             self._details(job)
@@ -286,6 +287,7 @@ class Logs(Command):
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/logs", arguments, [flag("--follow"), flag("--poll")], positionals=1)
+        context.require_project()  # jobs belong to a project
         if not parsed.positionals:
             raise ConfigurationError("/logs requires a job ID (see /jobs)")
         if parsed.has("--poll") and not parsed.has("--follow"):
@@ -320,6 +322,7 @@ class Cancel(Command):
 
     def execute(self, context: CommandContext, arguments: list[str]) -> None:
         parsed = parse("/cancel", arguments, positionals=1)
+        context.require_project()  # jobs belong to a project
         if not parsed.positionals:
             raise ConfigurationError("/cancel requires a job ID (see /jobs)")
         job = context.connection.cancel_job(resolve_job_id(context, parsed.positionals[0], "/cancel"))

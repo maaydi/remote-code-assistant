@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -36,6 +37,7 @@ from remote_code_assistant.models import (
     JobLogs,
     JobResponse,
     JobsResponse,
+    ProjectInfo,
     ProjectsResponse,
 )
 
@@ -45,6 +47,7 @@ SERVICE_LABEL = "server"
 TOKEN_ENV = "RCA_TOKEN"
 # The only routes that are not about one project.
 _PROJECT_FREE = ("/health", "/api/v1/projects")
+_PROJECT_FREE_PREFIX = "/api/v1/projects/"
 
 
 @dataclass(frozen=True)
@@ -117,8 +120,14 @@ class HttpClient:
     def health(self) -> HealthResponse:
         return self._request("GET", "/health", HealthResponse)
 
-    def projects(self) -> ProjectsResponse:
-        return self._request("GET", "/api/v1/projects", ProjectsResponse)
+    def projects(self, *, refresh: bool = False) -> ProjectsResponse:
+        """The project names this token may use. ``refresh`` makes the server rescan its projects root now."""
+        params = {"refresh": "true"} if refresh else None
+        return self._request("GET", "/api/v1/projects", ProjectsResponse, params=params)
+
+    def project(self, name: str) -> ProjectInfo:
+        """One project by name; :class:`ServerNotFoundError` saying ``no project with name "NAME"`` otherwise."""
+        return self._request("GET", f"/api/v1/projects/{quote(name, safe='')}", ProjectInfo)
 
     def capabilities(self, *, refresh: bool = False) -> CapabilitiesResponse:
         """What the server can do now. ``refresh`` makes it re-check its agents instead of answering from cache."""
@@ -227,7 +236,7 @@ class HttpClient:
 
         Servers with a single project ignore it on routes that never needed it, so it is always safe to send.
         """
-        if self.metadata.project is None or path in _PROJECT_FREE:
+        if self.metadata.project is None or path in _PROJECT_FREE or path.startswith(_PROJECT_FREE_PREFIX):
             return params
         return {**(params or {}), "project": self.metadata.project}
 

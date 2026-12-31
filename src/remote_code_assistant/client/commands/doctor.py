@@ -15,7 +15,7 @@ from remote_code_assistant.client.commands.parser import flag, parse
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.doctor import DoctorReport, run_checks
 from remote_code_assistant.client.http import HttpClient
-from remote_code_assistant.client.projects import local_mappings
+from remote_code_assistant.client.projects import projects_root
 from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import EXIT_FAILED
 
@@ -66,8 +66,7 @@ def run_standalone(settings: Settings, *, as_json: bool) -> None:
     try:
         report = run_checks(
             client=connection, server_url=options.server_url, verify_tls=options.verify_tls,
-            local_project=(options.project or Path.cwd()).expanduser(), client_version=__version__,
-            use=options.use, mappings=local_mappings(settings),
+            projects_root=projects_root(settings, Path.cwd()), here=Path.cwd(), client_version=__version__,
         )
     finally:
         if connection is not None:
@@ -92,6 +91,6 @@ class Doctor(Command):
         parsed = parse("/doctor", arguments, [flag("--json")])
         report = run_checks(
             client=context.connection, server_url=context.connection.base_url,
-            verify_tls=context.verify_tls, local_project=context.local_project,
+            verify_tls=context.verify_tls, projects_root=context.projects_root,
         )
         finish(report, as_json=parsed.has("--json"))

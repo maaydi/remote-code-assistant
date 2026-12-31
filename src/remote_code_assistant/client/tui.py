@@ -97,6 +97,11 @@ class Activity:
             self._execution_enabled = None
             self.jobs = []
         try:
+            if project is None:  # jobs and agents are per project: only check that the server answers
+                self.context.connection.health()
+                self.jobs = []
+                self.reachable = True
+                return
             if self._execution_enabled is None:
                 enabled = self._check_execution(project)
                 if project != self.context.project:
@@ -174,7 +179,8 @@ class RcaCompleter(Completer):
             candidates = ((short_id(job.id), job.status) for job in self.activity.jobs)
         elif kind == "project":
             names = self.context.projects or ([self.context.project] if self.context.project else [])
-            candidates = ((name, "project") for name in names)
+            back = [("-", f"back to {self.context.previous_project}")] if self.context.previous_project else []
+            candidates = [*((name, "project") for name in names), *back]
         elif kind == "command":
             candidates = ((name.lstrip("/"), "") for name in registry.visible_names())
         elif kind == "template" and word.startswith("@"):
@@ -236,7 +242,7 @@ def toolbar(context: CommandContext, activity: Activity) -> FormattedText:
         return FormattedText(
             [("class:bottom-toolbar.busy", " continuing: close the quote or finish the line; Ctrl+C cancels it ")]
         )
-    parts = [f" {context.project or '-'}", server]
+    parts = [f" {context.project or 'no project'}", server]
     style = "class:bottom-toolbar"
     job = activity.running
     if not activity.reachable:

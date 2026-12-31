@@ -52,7 +52,7 @@ class Pull(Command):
         job = parsed.get("--job")
         patch = parsed.get("--as-patch")
         pull_and_apply(
-            PullService(context.local_project, context.connection),
+            PullService(context.require_local_clone(), context.connection),
             strategy=strategy, dry_run=parsed.has("--dry-run"), yes=parsed.has("--yes"),
             include_untracked=not parsed.has("--no-untracked"),
             job_id=resolve_job_id(context, job, "/pull --job") if job is not None else None,

@@ -44,7 +44,7 @@ class Checkpoint(Command):
         if not snapshot.files:
             output.say(output.REMOTE, "no remote changes to commit.")
             return
-        plan = PullService(context.local_project, context.connection).prepare(snapshot)
+        plan = PullService(context.require_local_clone(), context.connection).prepare(snapshot)
         missing = [ev.change for ev in plan.evaluations if not ev.up_to_date]
         if missing:
             for change in missing:

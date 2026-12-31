@@ -36,7 +36,7 @@ class Status(Command):
         include_untracked = not parsed.has("--no-untracked")
         details = context.connection.detailed_status(include_untracked=include_untracked)
         summary = details.summary if details else context.connection.status(include_untracked=include_untracked)
-        rows = local_presence(gitcmd.repo_root(context.local_project), summary.files)
+        rows = local_presence(gitcmd.repo_root(context.require_local_clone()), summary.files)
         if not rows:
             output.say(output.REMOTE, "no pending changes.")
             render_skipped(summary.skipped)

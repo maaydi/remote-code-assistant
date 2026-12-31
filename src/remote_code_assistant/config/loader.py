@@ -21,6 +21,35 @@ ENV_ALIASES = {
     "RCA_TOKEN": ("security", "token"),
     "RCA_SERVER_URL": ("client", "server_url"),
 }
+# List settings cannot be written as one environment variable; they are read from the file only.
+_FILE_ONLY = {("server", "exclude")}
+
+# Settings removed in 5.0, with what replaces each one. Reported before validation so that an old file fails
+# with instructions instead of a generic "extra inputs are not permitted".
+REMOVED = {
+    ("server", "project"): (
+        "[server].project was removed in 5.0: set [server].projects_root to the folder that contains the "
+        "repository; every Git repository directly inside it is served under its folder name"
+    ),
+    ("client", "project"): (
+        "[client].project was removed in 5.0: set [client].projects_root to the folder that contains your "
+        "clones (project NAME is <projects_root>/NAME), then run rca from inside a clone or use /use NAME"
+    ),
+    ("client", "use"): (
+        "[client].use was removed in 5.0: run rca from inside <projects_root>/NAME, or switch in the session "
+        "with /use NAME"
+    ),
+}
+REMOVED_PROJECTS_TABLE = (
+    "[projects.<name>] tables were removed in 5.0: the server serves every Git repository directly inside "
+    "[server].projects_root (hide some with [server].exclude = [\"glob\"]), and the client finds project NAME "
+    "at [client].projects_root/NAME"
+)
+REMOVED_ENV = {
+    "RCA_SERVER_PROJECT": "RCA_SERVER_PROJECT was removed in 5.0; use RCA_SERVER_PROJECTS_ROOT",
+    "RCA_CLIENT_PROJECT": "RCA_CLIENT_PROJECT was removed in 5.0; use RCA_CLIENT_PROJECTS_ROOT",
+    "RCA_CLIENT_USE": "RCA_CLIENT_USE was removed in 5.0; run rca from inside the project's clone or use /use NAME",
+}
 
 
 def _discover(config: Path | None, env: Mapping[str, str]) -> Path | None:
@@ -45,8 +74,13 @@ def _read_file(path: Path) -> dict[str, Any]:
 
 def _read_env(env: Mapping[str, str]) -> dict[str, dict[str, Any]]:
     layer: dict[str, dict[str, Any]] = {}
+    for key, message in REMOVED_ENV.items():
+        if env.get(key):
+            raise ConfigurationError(message)
     for section, model in SECTIONS.items():
         for name in model.model_fields:
+            if (section, name) in _FILE_ONLY:
+                continue
             value = env.get(f"{ENV_PREFIX}{section.upper()}_{name.upper()}")
             if value:
                 layer.setdefault(section, {})[name] = value
@@ -54,6 +88,16 @@ def _read_env(env: Mapping[str, str]) -> dict[str, dict[str, Any]]:
         if env.get(key):
             layer.setdefault(section, {})[name] = env[key]
     return layer
+
+
+def _reject_removed(data: Mapping[str, Any]) -> None:
+    """Fail with migration instructions when a file still uses settings removed in 5.0."""
+    if "projects" in data:
+        raise ConfigurationError(REMOVED_PROJECTS_TABLE)
+    for (section, name), message in REMOVED.items():
+        values = data.get(section)
+        if isinstance(values, Mapping) and name in values:
+            raise ConfigurationError(message)
 
 
 def load_settings(
@@ -69,6 +113,7 @@ def load_settings(
         if section in data and not isinstance(data[section], dict):
             raise ConfigurationError(f"[{section}] must be a configuration table")
         data.setdefault(section, {})
+    _reject_removed(data)
 
     layers = [_read_env(env), overrides or {}]
     for layer in layers:
@@ -85,7 +130,14 @@ def load_settings(
 
 
 # --------------------------------------------------------------------- writing
+def _scalars(value: Any) -> bool:
+    """A list of plain values (``exclude = ["a", "b"]``), as opposed to an array of tables."""
+    return isinstance(value, list) and not any(isinstance(item, Mapping) for item in value)
+
+
 def _toml_value(value: Any) -> str:
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
@@ -112,7 +164,10 @@ def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
                 )
                 lines.append("")
             continue
-        items = {k: v for k, v in values.items() if v is not None and not isinstance(v, (Mapping, list))}
+        items = {
+            k: v for k, v in values.items()
+            if v is not None and not isinstance(v, Mapping) and (not isinstance(v, list) or (_scalars(v) and v))
+        }
         if items:
             lines.append(f"[{section}]")
             lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in items.items())
@@ -124,7 +179,7 @@ def render_toml(data: Mapping[str, Mapping[str, Any]]) -> str:
                 lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in nested.items())
                 lines.append("")
         for name, tables in values.items():
-            if not isinstance(tables, list):
+            if not isinstance(tables, list) or _scalars(tables):
                 continue
             for table in tables:
                 if not isinstance(table, Mapping):
