@@ -10,7 +10,7 @@ from remote_code_assistant import __version__
 from remote_code_assistant.client.doctor import DoctorReport, run_checks
 from remote_code_assistant.client.http import HttpClient
 
-ORDER = ["server", "token", "project", "tls", "version", "local_repo", "git", "agent", "remote_tree"]
+ORDER = ["server", "token", "project", "tls", "version", "projects_root", "local_repo", "git", "agent", "remote_tree"]
 MAJOR, MINOR = (int(part) for part in __version__.split(".")[:2])
 HEALTH = {"status": "ok", "service": "remote-code-assistant-server", "version": __version__, "api_version": "v1"}
 AGENT = {
@@ -70,10 +70,11 @@ class Server:
 
 
 def diagnose(server, local, **options):
+    """Run the checks from inside ``local``, whose parent is the projects root (the fake server has my-app)."""
     options.setdefault("server_url", "http://127.0.0.1:8765")
     options.setdefault("verify_tls", True)
     with server.client() as client:
-        return run_checks(client=client, local_project=local, **options)
+        return run_checks(client=client, projects_root=local.parent, here=local, **options)
 
 
 def by_id(report: DoctorReport):
@@ -133,18 +134,20 @@ def test_an_unreachable_server_fails_and_skips_what_depends_on_it(repo):
     assert "rca server" in checks["server"].hint and "firewall" in checks["server"].hint
     for skipped in ("token", "version", "agent", "remote_tree"):
         assert checks[skipped].status == "skip" and checks[skipped].detail.startswith("skipped:")
-    # Checks that do not need the server still run.
-    assert [checks[name].status for name in ("tls", "local_repo", "git")] == ["ok", "ok", "ok"]
+    # Checks that do not need the server still run; the clone check needs to know the project first.
+    assert [checks[name].status for name in ("tls", "projects_root", "git")] == ["ok", "ok", "ok"]
+    assert checks["local_repo"].status == "skip"
     assert report.server_version is None and report.server_started_at is None
 
 
 def test_a_missing_server_url_is_reported_not_raised(repo):
-    report = run_checks(client=None, server_url=None, verify_tls=True, local_project=repo)
+    report = run_checks(client=None, server_url=None, verify_tls=True, projects_root=repo.parent, here=repo)
     checks = by_id(report)
     assert checks["server"].status == "fail" and "no server URL" in checks["server"].detail
     assert "rca init --server-url" in checks["server"].hint
     assert checks["tls"].status == "skip" and checks["token"].status == "skip"
-    assert checks["git"].status == "ok" and checks["local_repo"].status == "ok"
+    assert checks["git"].status == "ok" and checks["projects_root"].status == "ok"
+    assert checks["local_repo"].status == "skip"  # which clone depends on the server's projects
     assert report.to_dict()["server"] is None
 
 
@@ -241,17 +244,18 @@ def test_git_failing_to_report_its_version_is_a_failure(repo, monkeypatch):
     assert git.status == "fail" and "broken install" in git.detail
 
 
-def test_a_directory_that_is_not_a_git_clone_fails_with_the_fix(tmp_path):
-    plain = tmp_path / "plain"
-    plain.mkdir()
+def test_a_project_folder_that_is_not_a_git_clone_fails_with_the_fix(tmp_path):
+    plain = tmp_path / "root" / "my-app"
+    plain.mkdir(parents=True)
     check = by_id(diagnose(Server(), plain))["local_repo"]
-    assert check.status == "fail" and "not inside a Git working tree" in check.detail
-    assert "cd into your local clone" in check.hint and "--project" in check.hint
+    assert check.status == "fail" and "is not a Git working tree" in check.detail
+    assert "git init" in check.hint
 
 
-def test_a_missing_local_directory_fails(tmp_path):
-    check = by_id(diagnose(Server(), tmp_path / "does-not-exist"))["local_repo"]
-    assert check.status == "fail" and "does not exist" in check.detail
+def test_a_project_without_a_local_clone_is_only_a_warning(tmp_path):
+    (tmp_path / "root").mkdir()
+    check = by_id(diagnose(Server(), tmp_path / "root" / "my-app"))["local_repo"]
+    assert check.status == "warn" and "no local clone yet" in check.detail and "/run" in check.hint
 
 
 # ----------------------------------------------------------------------- 7 agent

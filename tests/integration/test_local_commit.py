@@ -51,7 +51,7 @@ def pulled(repo_pair, client_factory):
 
 def offline_context(local):
     """A command context whose client would fail loudly if a test reached a server it should not."""
-    context = CommandContext(HttpClient("http://unreachable.invalid", TOKEN), local, default_registry())
+    context = CommandContext(HttpClient("http://unreachable.invalid", TOKEN), local.parent, default_registry())
     context.connection.metadata.project = "my-app"
     return context
 
@@ -250,15 +250,14 @@ def test_commit_command_refuses_to_commit_the_same_pull_twice(pulled, capsys):
     assert git(local, "log", "-1", "--format=%s") == "once\n"
 
 
-def test_rca_commit_does_not_need_a_reachable_server(pulled):
+def test_rca_commit_does_not_need_a_reachable_server(pulled, monkeypatch):
     _, local = pulled
+    monkeypatch.chdir(local)  # the clone is the one the current directory is in
     result = CliRunner().invoke(
         app,
         [
             "--server",
             "http://127.0.0.1:1",
-            "--project",
-            str(local),
             "commit",
             "-m",
             "offline local commit",

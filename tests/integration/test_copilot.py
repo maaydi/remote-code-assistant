@@ -330,7 +330,7 @@ def test_scriptable_run_dry_run_preserves_prompt(repo, monkeypatch, options, exp
     ) as connection:
         @contextmanager
         def fake_context(settings):
-            yield CommandContext(connection, repo, default_registry())
+            yield CommandContext(connection, repo.parent, default_registry())
 
         monkeypatch.setattr("remote_code_assistant.cli.main.open_context", fake_context)
         result = CliRunner().invoke(app, [

@@ -184,7 +184,7 @@ def test_undo_records_what_the_pull_wrote_in_the_manifest(pulled):
 def context(pulled):
     _, local, client, before = pulled
     client.metadata.project = "my-app"
-    return CommandContext(client, local, default_registry()), local, before
+    return CommandContext(client, local.parent, default_registry()), local, before
 
 
 def test_undo_command_previews_confirms_and_restores(context, capsys, monkeypatch):
@@ -242,7 +242,7 @@ def test_undo_command_needs_no_server_and_rejects_unknown_options(context, monke
 def test_pull_tells_the_user_how_to_take_it_back(repo_pair, client_factory, capsys):
     remote, local = repo_pair
     write(remote, "new.txt", "x\n")
-    ctx = CommandContext(client_factory(remote), local, default_registry())
+    ctx = CommandContext(client_factory(remote), local.parent, default_registry())
     ctx.connection.metadata.project = "my-app"
     ctx.registry.dispatch("/pull --yes", ctx)
     assert "/undo" in capsys.readouterr().out

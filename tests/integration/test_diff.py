@@ -90,7 +90,7 @@ def session(repo_pair, client_factory):
     remote, local = repo_pair
     connection = client_factory(remote)
     connection.metadata.project = remote.name
-    return remote, local, CommandContext(connection, local, default_registry())
+    return remote, local, CommandContext(connection, local.parent, default_registry())
 
 
 def run(context, line):

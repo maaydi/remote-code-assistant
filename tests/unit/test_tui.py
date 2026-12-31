@@ -33,7 +33,7 @@ def context(repo):
     with HttpClient(
         "http://testserver", TOKEN, metadata=ClientMetadata(project=repo.name), http_client=TestClient(app),
     ) as connection:
-        yield CommandContext(connection, repo, default_registry())
+        yield CommandContext(connection, repo.parent, default_registry())
 
 
 def job(job_id, status="running"):
@@ -168,7 +168,7 @@ def test_activity_checks_health_without_polling_jobs_when_execution_is_disabled(
         api.event_hooks["response"].append(lambda response: requests.append(
             (response.request.url.path, response.status_code),
         ))
-        context = CommandContext(connection, repo, default_registry(), capabilities=connection.capabilities())
+        context = CommandContext(connection, repo.parent, default_registry(), capabilities=connection.capabilities())
         activity = tui.Activity(context)
         requests.clear()
         activity.refresh()
