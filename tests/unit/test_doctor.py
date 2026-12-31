@@ -270,12 +270,55 @@ def test_a_project_without_a_local_clone_is_only_a_warning(tmp_path):
      "fail", "missing options: --stream, --no-ask-user", "COPILOT_VERSION"),
     ({"available": False, "version": "copilot 1", "reason": "COPILOT_GITHUB_TOKEN is not set on the server"},
      "fail", "COPILOT_GITHUB_TOKEN", "environment and restart"),
+    ({"name": "claude", "available": False, "version": None, "reason": "cannot determine Docker context: nope"},
+     "fail", "claude (docker) is not ready", "docker build -t rca-claude:latest docker/claude"),
+    ({"name": "claude", "available": False, "version": None, "runtime": "host", "reason": "host Claude CLI was not found"},
+     "fail", "claude (host) is not ready", "claude auth login"),
+    ({"name": "claude", "available": False, "missing_flags": ["--print"], "reason": "lacks options"},
+     "fail", "missing options: --print", "CLAUDE_CODE_VERSION"),
+    ({"name": "claude", "available": False, "version": "2.1.334", "reason": "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is not set on the server"},
+     "fail", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
+    ({"name": "claude", "version": "2.1.334"}, "ok", "claude 2.1.334 (docker) is ready", None),
     ({}, "ok", "copilot 1.0.114 (docker) is ready", None),
 ])
 def test_agent_states_have_a_diagnosis_and_a_fix_per_runtime(repo, agent, expected, detail, hint):
-    check = by_id(diagnose(Server({"/api/v1/capabilities": capabilities(**agent)}), repo))["agent"]
+    caps = capabilities(**agent)
+    if "name" in agent:
+        caps["default_agent"] = agent["name"]
+    check = by_id(diagnose(Server({"/api/v1/capabilities": caps}), repo))["agent"]
     assert check.status == expected and detail in check.detail
     assert (hint is None and check.hint is None) or hint in check.hint
+
+
+def test_doctor_only_fails_for_enabled_agents(repo):
+    copilot_ready = {**AGENT}
+    claude_disabled = {
+        "name": "claude", "enabled": False, "available": False,
+        "version": None, "runtime": "docker", "missing_flags": [], "reason": "disabled",
+    }
+    caps_disabled = {**capabilities(), "agents": [copilot_ready, claude_disabled]}
+    only_default = by_id(diagnose(Server({"/api/v1/capabilities": caps_disabled}), repo))["agent"]
+    assert only_default.status == "ok" and "copilot 1.0.114 (docker) is ready" in only_default.detail
+
+    claude_broken = {
+        "name": "claude", "enabled": True, "available": False,
+        "version": None, "runtime": "docker", "missing_flags": [],
+        "reason": "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is not set on the server",
+    }
+    caps_broken = {**capabilities(), "agents": [copilot_ready, claude_broken]}
+    both_enabled_one_broken = by_id(diagnose(Server({"/api/v1/capabilities": caps_broken}), repo))["agent"]
+    assert both_enabled_one_broken.status == "fail"
+    assert "claude (docker) is not ready" in both_enabled_one_broken.detail
+    assert "ANTHROPIC_API_KEY" in both_enabled_one_broken.hint
+
+    claude_ready = {
+        "name": "claude", "enabled": True, "available": True,
+        "version": "2.1.334", "runtime": "docker", "missing_flags": [], "reason": None,
+    }
+    caps_ready = {**capabilities(), "agents": [copilot_ready, claude_ready]}
+    both_ready = by_id(diagnose(Server({"/api/v1/capabilities": caps_ready}), repo))["agent"]
+    assert both_ready.status == "ok"
+    assert "copilot 1.0.114 (docker)" in both_ready.detail and "claude 2.1.334 (docker)" in both_ready.detail
 
 
 def test_a_server_without_the_capabilities_route_is_a_warning(repo):

@@ -220,3 +220,46 @@ def test_server_rejects_an_unregistered_provider_at_startup_not_on_first_use(rep
     result = runner.invoke(app, ["--config", str(config), "server", "--projects-root", str(repo.parent)])
     assert result.exit_code == 2, result.output
     assert "Unknown agent type: mystery" in result.output
+
+
+def test_server_supports_builtin_claude_via_enabled_agents_without_monkeypatching(tmp_path, monkeypatch):
+    root = tmp_path / "srv"
+    pairs = {name: make_repo_pair(tmp_path, name) for name in ("alpha",)}
+    (root / "alpha").parent.mkdir(parents=True, exist_ok=True)
+    pairs["alpha"][0].rename(root / "alpha")
+    config = tmp_path / "server.toml"
+    config.write_text(
+        f'[server]\nprojects_root = "{root.as_posix()}"\n'
+        f'[security]\ntoken = "{TOKEN}"\n'
+        '[execution]\ndefault_agent = "claude"\nenabled_agents = "copilot,claude"\n',
+        encoding="utf-8",
+    )
+
+    class StubRuntime:
+        requires_token = True
+
+        def inspect(self):
+            return (
+                "2.1.334 (Claude Code)",
+                "--print --no-session-persistence --permission-prompts --allowedTools --dangerously-skip-permissions",
+            )
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-e2e-test")
+    monkeypatch.setattr("remote_code_assistant.server.factory.create_runtime", lambda *args, **kwargs: StubRuntime())
+
+    def run_server(api, **kwargs):
+        with TestClient(api) as client:
+            headers = {"Authorization": f"Bearer {TOKEN}"}
+            caps = client.get("/api/v1/capabilities", params={"project": "alpha"}, headers=headers).json()
+            assert caps["default_agent"] == "claude"
+            by_name = {item["name"]: item for item in caps["agents"]}
+            assert by_name["claude"]["available"] is True and by_name["claude"]["version"] == "2.1.334"
+        with serving(api) as url:
+            monkeypatch.chdir(pairs["alpha"][1])
+            result = runner.invoke(app, [*base(url), "run", "task", "--dry-run", "--poll"])
+            assert result.exit_code == 0, result.output
+            assert "agent=claude" in result.output and "completed" in result.output
+
+    monkeypatch.setattr("remote_code_assistant.server.startup.uvicorn.run", run_server)
+    result = runner.invoke(app, ["--config", str(config), "server"])
+    assert result.exit_code == 0, result.output

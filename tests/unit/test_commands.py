@@ -525,6 +525,24 @@ def test_info_describes_a_ready_and_a_broken_agent(session, monkeypatch, capsys)
         assert expected in capsys.readouterr().out
 
 
+def test_info_lists_multiple_configured_agents_with_default_marker(session, monkeypatch, capsys):
+    dot = output.separator()
+    multi = capabilities_response(default_agent="claude").model_copy(
+        update={
+            "agents": [
+                AgentCapability(name="copilot", enabled=True, available=True, version="1.0.114", runtime="docker"),
+                AgentCapability(name="claude", enabled=True, available=True, version="2.1.334", runtime="docker"),
+            ]
+        }
+    )
+    monkeypatch.setattr(session.connection, "capabilities", lambda: multi)
+    run_line(session, "/info")
+    out = capsys.readouterr().out
+    assert "Agents" in out
+    assert f"copilot 1.0.114 (docker){dot}ready" in out
+    assert f"claude 2.1.334 (docker){dot}ready [default]" in out
+
+
 def test_info_copes_with_a_server_that_does_not_report_capabilities(session, monkeypatch, capsys):
     old_server(session, monkeypatch)
     run_line(session, "/info")
