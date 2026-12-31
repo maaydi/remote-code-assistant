@@ -63,7 +63,7 @@ and run `rca doctor`: the server checks the CLI's `--version` and `--help` befor
 options that are missing. An administrator may use another trusted image through `[agents.<name>].image`; it
 must have the configured `executable` (`copilot` or `claude`) on `PATH`.
 
-How a Docker job runs: the project is copied into a temporary workspace **without `.git`**, and Copilot runs there
+How a Docker job runs: the project is copied into a temporary workspace **without `.git`**, and the agent runs there
 with a read-only container root, a non-root user, dropped capabilities and no privilege escalation. Git history
 and index commands therefore do not work inside the job. When the process ends, Git-ignored changes are
 discarded and the other changes are checked against the original project and applied transactionally; a

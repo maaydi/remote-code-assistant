@@ -107,6 +107,21 @@ def test_enabled_agents_disables_unlisted_tables_and_supports_env(tmp_path):
     assert settings.execution.default_agent == "claude"
 
 
+def test_writing_settings_does_not_turn_an_unlisted_agent_into_an_explicitly_disabled_one(tmp_path):
+    source, written = tmp_path / "source.toml", tmp_path / "written.toml"
+    source.write_text(
+        '[execution]\nenabled_agents = "claude"\n[agents.copilot]\nruntime = "docker"\n'
+        '[agents.codex]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    write_settings(written, load_settings(source, env={}))
+    unchanged = load_settings(written, env={})
+    assert {a.name: a.enabled for a in unchanged.agents} == {"copilot": False, "codex": False, "claude": True}
+    env = {"RCA_EXECUTION_ENABLED_AGENTS": "copilot,claude,codex", "RCA_EXECUTION_DEFAULT_AGENT": "copilot"}
+    listed = load_settings(written, env=env)
+    assert {a.name: a.enabled for a in listed.agents} == {"copilot": True, "codex": False, "claude": True}
+
+
 def test_explicitly_disabled_agent_stays_disabled_and_cannot_be_default(tmp_path):
     toml = tmp_path / "server.toml"
     toml.write_text('[agents.claude]\nenabled = false\n', encoding="utf-8")

@@ -201,9 +201,7 @@ def write_settings(path: Path, settings: Settings) -> None:
             os.chmod(path, 0o600)
         with open(path, "w", encoding="utf-8", opener=_private_file) as stream:
             data = settings.model_dump(mode="json")
-            # Add agent names alongside their configs
-            agents_with_names = [{"name": agent.name, **agent.model_dump(mode="json")} for agent in settings.agents]
-            data["agents"] = agents_with_names
+            data["agents"] = settings.agent_tables()
             token_value = settings.token  # the property already unwraps SecretStr
             data["security"]["token"] = token_value
             stream.write(render_toml(data))

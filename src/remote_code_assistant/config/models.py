@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
 from remote_code_assistant.config.paths import DEFAULT_REGISTRY_IMAGE, get_default_agent_image
 from remote_code_assistant.config.prompts import validate_templates
@@ -250,6 +250,8 @@ class Settings(_Section):
     agents: list[AgentConfig] = Field(default_factory=list)
     # Set by the loader; neither is part of the configuration itself.
     config_file: Path | None = Field(default=None, exclude=True)
+    # Agents turned off only because ``execution.enabled_agents`` leaves them out, not by their own table.
+    _unlisted_agents: set[str] = PrivateAttr(default_factory=set)
 
     @field_validator("prompts")
     @classmethod
@@ -267,7 +269,9 @@ class Settings(_Section):
             if agent.name in seen_names:
                 raise ValueError(f"Duplicate agent configuration: {agent.name}")
             seen_names.add(agent.name)
-            agent.enabled = agent.enabled and agent.name in wanted
+            if agent.enabled and agent.name not in wanted:
+                agent.enabled = False
+                self._unlisted_agents.add(agent.name)
         for name in wanted:
             if name not in seen_names:
                 self.agents.append(AgentConfig(name=name, enabled=True))
@@ -339,6 +343,14 @@ class Settings(_Section):
                 tables.append({**config, "name": name})
             return tables
         return value
+
+    def agent_tables(self) -> list[dict[str, Any]]:
+        """The agents as configured, for writing back: an agent that is only unlisted keeps ``enabled = true``,
+        because an explicit ``false`` would keep it off even after it is added to ``enabled_agents``."""
+        return [
+            {**agent.model_dump(mode="json"), "enabled": agent.enabled or agent.name in self._unlisted_agents}
+            for agent in self.agents
+        ]
 
     @property
     def token(self) -> str | None:

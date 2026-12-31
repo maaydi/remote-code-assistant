@@ -283,6 +283,10 @@ commands behave identically either way.
 it received, so nothing is shown twice or lost. A server without the stream endpoint, or a proxy that breaks
 it, is handled by falling back to polling automatically; `--poll` forces polling.
 
+How much there is to stream depends on the agent. Copilot prints its progress while it works. Claude Code runs in
+its plain-text print mode, which prints only the final answer when it finishes, so a `claude` job shows little
+more than the agent version until then, and a job that is cancelled or times out may have no agent output at all.
+
 ### Committing: `/checkpoint` versus `git commit`
 
 `/commit -m "message"` commits exactly the paths written by the last `/pull` in **your local clone**. It does
@@ -449,7 +453,7 @@ default_agent = "copilot"           # or "claude"
 enabled_agents = "copilot,claude"   # comma-separated list (or set enabled = true on [agents.<name>])
 
 [agents.copilot]
-enabled = false
+# enabled = false                   # turns it off even when listed in enabled_agents
 runtime = "docker"                  # or "host" (no isolation)
 executable = "copilot"
 image = "rca-copilot:latest"
@@ -459,7 +463,7 @@ allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)
 # max_output_bytes, max_workspace_bytes, max_file_bytes, max_jobs
 
 [agents.claude]
-enabled = false
+# enabled = false                   # turns it off even when listed in enabled_agents
 runtime = "docker"                  # or "host" (no isolation)
 executable = "claude"
 image = "rca-claude:latest"
@@ -647,7 +651,7 @@ Run `rca doctor` first: each failing check prints the fix below.
 | `/pull` reports conflicts (exit 4), nothing applied | Commit or stash local edits, or use `/pull --skip-conflicts` or `/pull --force` (backs up replaced files first). `/diff` shows what would be overwritten. |
 | `/undo` reports files changed since the pull (exit 4) | Save or commit those files, or use `/undo --force` (their current content is backed up first). |
 | `/undo` says there is nothing to undo | There is no earlier pull recorded in this clone (pulls made before 3.1 are not recorded), or it was already undone. |
-| Job output arrives in bursts or not at all until the end | A proxy is buffering the live stream. Use `--poll` (for example `/run "…" --poll`); the client also falls back by itself when the stream fails. |
+| Job output arrives in bursts or not at all until the end | For `claude` jobs this is expected (see [Live output](#live-output)). Otherwise a proxy is buffering the live stream. Use `--poll` (for example `/run "…" --poll`); the client also falls back by itself when the stream fails. |
 | The prompt has no history or completion | Install the extra (`pip install ".[tui]"`); it also needs a real terminal, not a pipe, and no `--plain`/`RCA_PLAIN`. |
 | The prompt shows `...` after Enter | A quote is still open or the line ends in `\`. Finish it, or press Ctrl+C to drop the entry. |
 | Server working tree kept changing | Wait for writers and builds to finish, or ignore generated files. |
