@@ -13,6 +13,17 @@ from remote_code_assistant.config.prompts import validate_templates
 from remote_code_assistant.domain.exceptions import ConfigurationError
 
 MiB = 1024 * 1024
+_AGENT_NAME_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+DEFAULT_COPILOT_TOOLS = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
+DEFAULT_CLAUDE_TOOLS = "Read,Edit,Write,Glob,Grep,Bash(git *),Bash(python *),Bash(pytest *),Bash(npm *)"
+PROVIDER_DEFAULT_EXECUTABLES: dict[str, str] = {
+    "copilot": "copilot",
+    "claude": "claude",
+}
+PROVIDER_DEFAULT_TOOLS: dict[str, str] = {
+    "copilot": DEFAULT_COPILOT_TOOLS,
+    "claude": DEFAULT_CLAUDE_TOOLS,
+}
 
 # A project is a folder directly inside the server's ``projects_root``; its name is the folder name. The name is
 # also an URL query value and a folder of the job history, so only plain names are served.
@@ -86,6 +97,47 @@ class ExecutionSettings(_Section):
     # Each project still runs one job at a time. More than one overall is only allowed with the Docker runtime,
     # where every job has its own workspace copy; host mode edits the repository in place with no isolation.
     max_concurrent_jobs: int = Field(default=1, ge=1, le=64)
+    # Optional default agent name (e.g. "copilot" or "claude"); unset prefers copilot, then first enabled.
+    default_agent: str | None = None
+    # Optional comma-separated list of agent names to enable (e.g. "copilot,claude").
+    enabled_agents: str | None = None
+
+    @field_validator("default_agent")
+    @classmethod
+    def _valid_default_agent(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        if not _AGENT_NAME_PATTERN.fullmatch(stripped):
+            raise ValueError("execution.default_agent must use lowercase letters, digits, '_' or '-', starting with a letter")
+        return stripped
+
+    @field_validator("enabled_agents")
+    @classmethod
+    def _valid_enabled_agents(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = [part.strip() for part in value.split(",")]
+        if any(not part for part in parts):
+            raise ValueError("execution.enabled_agents must be a comma-separated list of agent names")
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for part in parts:
+            if not _AGENT_NAME_PATTERN.fullmatch(part):
+                raise ValueError(
+                    f"execution.enabled_agents entry {part!r} must use lowercase letters, digits, '_' or '-', starting with a letter"
+                )
+            if part not in seen:
+                seen.add(part)
+                ordered.append(part)
+        return ",".join(ordered)
+
+    def enabled_agent_list(self) -> list[str]:
+        if not self.enabled_agents:
+            return []
+        return [part for part in self.enabled_agents.split(",") if part]
 
 
 class ClientSettings(_Section):
@@ -134,7 +186,7 @@ class AgentConfig(_Section):
     max_timeout: int = Field(default=3600, gt=0, description="Hard maximum for any agent")
 
     allowed_tools: str = Field(
-        default="write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)",
+        default=DEFAULT_COPILOT_TOOLS,
         description=("Comma-separated tool allowlist. Use 'all' or omit to allow all tools."),
     )
 
@@ -154,9 +206,17 @@ class AgentConfig(_Section):
     def _lowercase_name(cls, value: str) -> str:
         if value != value.lower():
             raise ValueError("Agent name must be lowercase")
-        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", value):
+        if not _AGENT_NAME_PATTERN.fullmatch(value):
             raise ValueError("Agent name must use lowercase letters, digits, '_' or '-', starting with a letter")
         return value
+
+    @model_validator(mode="after")
+    def _apply_provider_defaults(self) -> AgentConfig:
+        if "executable" not in self.model_fields_set:
+            self.executable = PROVIDER_DEFAULT_EXECUTABLES.get(self.name, self.name)
+        if "allowed_tools" not in self.model_fields_set:
+            self.allowed_tools = PROVIDER_DEFAULT_TOOLS.get(self.name, DEFAULT_COPILOT_TOOLS)
+        return self
 
     def execution_settings(self) -> AgentConfig:
         """Resolve the per-agent runtime and image defaults used for execution."""
@@ -198,6 +258,22 @@ class Settings(_Section):
         return value
 
     @model_validator(mode="after")
+    def _apply_enabled_agents(self) -> Settings:
+        wanted = self.execution.enabled_agent_list()
+        if not wanted:
+            return self
+        seen_names: set[str] = set()
+        for agent in self.agents:
+            if agent.name in seen_names:
+                raise ValueError(f"Duplicate agent configuration: {agent.name}")
+            seen_names.add(agent.name)
+            agent.enabled = agent.enabled and agent.name in wanted
+        for name in wanted:
+            if name not in seen_names:
+                self.agents.append(AgentConfig(name=name, enabled=True))
+        return self
+
+    @model_validator(mode="after")
     def _parallel_jobs_need_isolation(self) -> Settings:
         if self.execution.max_concurrent_jobs > 1 and any(
             agent.enabled and (agent.runtime or "docker") != "docker" for agent in self.agents
@@ -230,12 +306,25 @@ class Settings(_Section):
         explicit_host = [agent for agent in self.agents if agent.enabled and agent.runtime == "host"]
         if not explicit_host:
             return self
-        if any(agent.enabled and agent.runtime == "docker" for agent in self.agents):
+        if any(agent.enabled and (agent.runtime or "docker") == "docker" for agent in self.agents):
             return self
         raise ConfigurationError(
             f"host-runtime agent(s) {', '.join(sorted(agent.name for agent in explicit_host))} requires at least "
             "one docker-runtime agent: the host runtime edits the server checkout in place and is not isolated"
         )
+
+    @model_validator(mode="after")
+    def _validate_default_agent(self) -> Settings:
+        preferred = self.execution.default_agent
+        if preferred is None:
+            return self
+        enabled = {agent.name for agent in self.agents if agent.enabled}
+        if preferred not in enabled:
+            raise ValueError(
+                f"execution.default_agent {preferred!r} must be an enabled agent "
+                f"(enabled: {', '.join(sorted(enabled)) or 'none'})"
+            )
+        return self
 
     @field_validator("agents", mode="before")
     @classmethod

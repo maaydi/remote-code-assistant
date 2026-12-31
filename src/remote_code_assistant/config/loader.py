@@ -82,7 +82,7 @@ def _read_env(env: Mapping[str, str]) -> dict[str, dict[str, Any]]:
             if (section, name) in _FILE_ONLY:
                 continue
             value = env.get(f"{ENV_PREFIX}{section.upper()}_{name.upper()}")
-            if value:
+            if value or (value == "" and (section, name) == ("execution", "enabled_agents")):
                 layer.setdefault(section, {})[name] = value
     for key, (section, name) in ENV_ALIASES.items():
         if env.get(key):

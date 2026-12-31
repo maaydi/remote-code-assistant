@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import threading
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from remote_code_assistant.config import AgentConfig
@@ -310,6 +311,93 @@ class CopilotAgent(CodingAgent):
         return self.runtime.finish(job_id)
 
 
+_CLAUDE_FLAGS = (
+    "--print",
+    "--no-session-persistence",
+    "--permission-prompts",
+)
+
+
+class ClaudeAgent(CodingAgent):
+    def __init__(self, runtime: ExecutionRuntime, settings: AgentConfig) -> None:
+        super().__init__()
+        self.runtime = runtime
+        self.settings = settings
+
+    @property
+    def name(self) -> str:
+        return "claude"
+
+    @property
+    def requires_token(self) -> bool:
+        return self.runtime.requires_token
+
+    @property
+    def runtime_name(self) -> str | None:
+        return self.settings.runtime
+
+    def _inspect(self, model: str | None, *, allow_all: bool = False) -> tuple[str, list[str]]:
+        """The installed CLI's version and the required options its ``--help`` does not mention."""
+        version, help_text = self.runtime.inspect()
+        required = [
+            *_CLAUDE_FLAGS,
+            "--dangerously-skip-permissions" if allow_all else "--allowedTools",
+            *(["--model"] if model else []),
+        ]
+        missing = [flag for flag in required if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text)]
+        return version, missing
+
+    def _probe_agent_cli(self) -> AgentStatus:
+        try:
+            version, missing = self._inspect(None, allow_all=self.settings.allowed_tools.strip() == "all")
+        except ConfigurationError as exc:
+            return AgentStatus(reason=str(exc))
+        return AgentStatus(version=version, missing_flags=missing)
+
+    def prepare_arguments(
+        self,
+        prompt: str,
+        model: str | None,
+        *,
+        allow_all: bool = False,
+        fusion_tier: FusionTier | None = None,
+    ) -> tuple[str, list[str]]:
+        if fusion_tier is not None:
+            raise ConfigurationError("--fusion-tier is only supported by the copilot agent")
+        allow_all = allow_all or self.settings.allowed_tools.strip() == "all"
+        version, missing = self._inspect(model, allow_all=allow_all)
+        if missing:
+            raise ConfigurationError("installed Claude CLI lacks required options: " + ", ".join(missing))
+        tools = [tool.strip() for tool in self.settings.allowed_tools.split(",") if tool.strip()]
+        if not tools and not allow_all:
+            raise ConfigurationError("Claude tool allowlist is empty")
+        arguments = [
+            "--print",
+            "--no-session-persistence",
+            "--permission-prompts=none",
+            *(["--dangerously-skip-permissions"] if allow_all else ["--allowedTools", ",".join(tools)]),
+        ]
+        if model:
+            arguments.extend(["--model", model])
+        arguments.extend(["--", prompt])
+        return version, arguments
+
+    def execute(
+        self,
+        job_id: str,
+        arguments: list[str],
+        token: str,
+        stop: threading.Event,
+    ) -> subprocess.Popen[bytes]:
+        return self.runtime.start(job_id, arguments, token, stop)
+
+    def cancel(self, job_id: str) -> None:
+        self.runtime.cancel(job_id)
+
+    def finish(self, job_id: str) -> list[str]:
+        return self.runtime.finish(job_id)
+
+
 class LegacyCodingAgent(CodingAgent):
     """Explicit adapter marker for 3.4.x-style implementations."""
 
@@ -360,12 +448,58 @@ class AgentRegistry:
         return instance is not None and bool(instance.is_available())
 
 
+PROVIDER_TOKEN_VARS: dict[str, tuple[str, ...]] = {
+    "copilot": ("COPILOT_GITHUB_TOKEN",),
+    "claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"),
+}
+
+
+def provider_token_vars(name: str, *, runtime: str | None = None) -> tuple[str, ...]:
+    """Environment variables carrying credentials for ``name``, in precedence order."""
+    variables = PROVIDER_TOKEN_VARS.get(name, (f"{name.upper()}_TOKEN",))
+    if name == "copilot" and runtime == "host":
+        return (*variables, "GH_TOKEN", "GITHUB_TOKEN")
+    return variables
+
+
+def resolve_agent_token(
+    name: str, *, runtime: str | None = None, env: Mapping[str, str] | None = None,
+) -> tuple[str | None, str]:
+    """Return ``(token_value, env_var_name)`` for ``name`` from ``env``."""
+    environ = os.environ if env is None else env
+    candidates = provider_token_vars(name, runtime=runtime)
+    for variable in candidates:
+        value = environ.get(variable)
+        if value:
+            return value, variable
+    return None, candidates[0]
+
+
+def missing_token_message(name: str, *, verb: str = "set") -> str:
+    """Human-readable diagnosis naming the expected server environment variable(s)."""
+    candidates = PROVIDER_TOKEN_VARS.get(name, (f"{name.upper()}_TOKEN",))
+    return f"{' or '.join(candidates)} is not {verb} on the server"
+
+
+def resolve_default_agent(enabled_names: Iterable[str], preferred: str | None = None) -> str:
+    """Choose the default agent: explicit preference if enabled, else copilot, else first enabled."""
+    names = list(enabled_names)
+    if preferred and preferred in names:
+        return preferred
+    if "copilot" in names:
+        return "copilot"
+    return names[0] if names else "copilot"
+
+
 AgentFactory = Callable[[ExecutionRuntime, AgentConfig], CodingAgent]
-_FACTORIES: dict[str, AgentFactory] = {"copilot": CopilotAgent}
+_FACTORIES: dict[str, AgentFactory] = {
+    "copilot": CopilotAgent,
+    "claude": ClaudeAgent,
+}
 
 
 def register_agent_factory(name: str, factory: AgentFactory) -> None:
-    """Register a provider before server startup; built-in development is Copilot-first."""
+    """Register a provider before server startup."""
     if name in _FACTORIES:
         raise ConfigurationError(f"agent provider {name!r} is already registered")
     _FACTORIES[name] = factory
@@ -382,24 +516,5 @@ def create_agent_instance(
         raise ConfigurationError(f"Unknown agent type: {config.name}; register a provider adapter before startup")
     if runtime is None:
         raise ConfigurationError(f"{config.name} requires an ExecutionRuntime")
-
-    # Use provided settings, or merge config with defaults, or use defaults alone
-    effective_settings: AgentConfig
-    if settings is None:
-        merged = config.execution_settings()
-        # If agent is disabled or falls back to the host runtime, use a working docker default
-        if not merged.enabled or merged.runtime == "host":
-            effective_settings = AgentConfig(name="copilot", runtime="docker")
-        else:
-            effective_settings = merged
-    else:
-        effective_settings = settings
-
-    # Ensure we always have an enabled docker-runtime agent for job execution
-    if not effective_settings.enabled or (
-        effective_settings.runtime
-        and ("host" in str(effective_settings.runtime).lower() if hasattr(effective_settings, "runtime") else True)
-    ):
-        effective_settings = AgentConfig(name="copilot", runtime="docker")
-
+    effective_settings = settings if settings is not None else config.execution_settings()
     return factory(runtime, effective_settings)

@@ -20,8 +20,8 @@ from typing import Any
 from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.models import API_VERSION
 from remote_code_assistant.models import AgentCapability, CapabilitiesResponse, LimitsInfo
-from remote_code_assistant.server.agents import AgentStatus
-from remote_code_assistant.server.jobs import JobSlots
+from remote_code_assistant.server.agents import AgentStatus, missing_token_message, resolve_default_agent
+from remote_code_assistant.server.jobs import JobManager, JobSlots
 
 COPILOT = "copilot"
 TOKEN_VARIABLE = "COPILOT_GITHUB_TOKEN"
@@ -54,6 +54,7 @@ class CapabilityService:
         jobs: Any | None,
         agent_config: AgentConfig,
         agents: tuple[AgentConfig, ...] = (),
+        default_agent: str | None = None,
         cache_seconds: float = CACHE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -68,6 +69,7 @@ class CapabilityService:
         for config in agents:
             if config.name not in self.agent_configs or config.enabled:
                 self.agent_configs[config.name] = config
+        self.default_agent = default_agent
         self.cache_seconds = cache_seconds
         self.clock = clock
         self._lock = threading.Lock()
@@ -75,9 +77,8 @@ class CapabilityService:
 
     def capabilities(self, *, refresh: bool = False) -> CapabilitiesResponse:
         names = list(self.agent_configs) or [COPILOT]
-        default = next((name for name in names if self._settings(name).enabled), names[0])
-        if COPILOT in names and self._settings(COPILOT).enabled:
-            default = COPILOT
+        enabled = [name for name in names if self._settings(name).enabled]
+        default = resolve_default_agent(enabled, self.default_agent) if enabled else names[0]
         s = self._settings(default)
         slots = getattr(self.jobs, "slots", None)
         return CapabilitiesResponse(
@@ -139,26 +140,31 @@ class CapabilityService:
         tokens = getattr(self.jobs, "agent_tokens", None)
         token = tokens.get(name) if tokens is not None else getattr(self.jobs, "token", None)
         if reason is None and agent.requires_token and not token:
-            variable = TOKEN_VARIABLE if name == COPILOT else f"{name.upper()}_TOKEN"
-            reason = f"{variable} is not set on the server"
+            reason = missing_token_message(name, verb="set")
+        version = status.version
+        if version and isinstance(self.jobs, JobManager):
+            version = self.jobs.redact(version)
         return AgentCapability(
             name=name, enabled=True, available=reason is None and not status.missing_flags,
-            version=_short_version(status.version),
+            version=_short_version(version),
             runtime=runtime,
             missing_flags=list(status.missing_flags), reason=self._scrub(reason) if reason else None,
         )
 
     def _scrub(self, text: str) -> str:
         """Keep the diagnosis, drop the server's directory names and any job credential."""
+        if isinstance(self.jobs, JobManager):
+            text = self.jobs.redact(text)
+        else:
+            tokens = [getattr(self.jobs, "token", None), *getattr(self.jobs, "agent_tokens", {}).values()]
+            for token in tokens:
+                if token:
+                    text = text.replace(token, "[REDACTED]")
         home = Path.home()
         for needle, placeholder in (
             (str(self.root), "<project>"), (self.root.as_posix(), "<project>"),
             (str(home), "~"), (home.as_posix(), "~"),
         ):
             text = re.sub(re.escape(needle), placeholder, text, flags=re.IGNORECASE)
-        tokens = [getattr(self.jobs, "token", None), *getattr(self.jobs, "agent_tokens", {}).values()]
-        for token in tokens:
-            if token:
-                text = text.replace(token, "[REDACTED]")
         text = " ".join(text.split())
         return text if len(text) <= _MAX_REASON else text[: _MAX_REASON - 3] + "..."

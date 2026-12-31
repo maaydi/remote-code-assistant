@@ -110,6 +110,7 @@ def create_app(
                     jobs=runtime.jobs,
                     agent_config=runtime.settings,
                     agents=runtime.agent_configs,
+                    default_agent=settings.execution.default_agent if settings is not None else runtime.default_agent,
                 )
                 capability_services[runtime.name] = cached
             return cached[1]

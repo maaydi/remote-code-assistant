@@ -106,22 +106,46 @@ _UPGRADE_HOW = "update the checkout and run `pip install -U .`, or install the n
 
 def _agent_hint(agent: AgentCapability) -> str:
     reason = agent.reason or ""
+    if agent.name == "claude":
+        if agent.missing_flags:
+            return (
+                "Upgrade the Claude Code CLI the server uses. Docker: rebuild the image with a newer "
+                "--build-arg CLAUDE_CODE_VERSION. Host: update the executable."
+            )
+        if "ANTHROPIC_API_KEY" in reason or "CLAUDE_CODE_OAUTH_TOKEN" in reason:
+            return "Set ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN) in the server's environment and restart the server."
+        if agent.runtime == "host":
+            return (
+                "Install the native Claude Code CLI on the server, run `claude auth login` once as the server's "
+                "account, or point [agents.claude].executable at it."
+            )
+        return (
+            "Start Docker on the server and build the image: docker build -t rca-claude:latest docker/claude "
+            "(also set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in the server's environment)."
+        )
+    if agent.name == "copilot":
+        if agent.missing_flags:
+            return (
+                "Upgrade the Copilot CLI the server uses. Docker: rebuild the image with a newer "
+                "--build-arg COPILOT_VERSION. Host: update the executable."
+            )
+        if "COPILOT_GITHUB_TOKEN" in reason:
+            return "Set COPILOT_GITHUB_TOKEN in the server's environment and restart the server."
+        if agent.runtime == "host":
+            return (
+                "Install the native Copilot CLI on the server, run `copilot login` once as the server's account, "
+                "or point copilot.executable at it."
+            )
+        return (
+            "Start Docker on the server and build the image: docker build -t rca-copilot:latest docker/copilot "
+            "(also set COPILOT_GITHUB_TOKEN in the server's environment)."
+        )
+    token_var = f"{agent.name.upper()}_TOKEN"
     if agent.missing_flags:
-        return (
-            "Upgrade the Copilot CLI the server uses. Docker: rebuild the image with a newer "
-            "--build-arg COPILOT_VERSION. Host: update the executable."
-        )
-    if "COPILOT_GITHUB_TOKEN" in reason:
-        return "Set COPILOT_GITHUB_TOKEN in the server's environment and restart the server."
-    if agent.runtime == "host":
-        return (
-            "Install the native Copilot CLI on the server, run `copilot login` once as the server's account, "
-            "or point copilot.executable at it."
-        )
-    return (
-        "Start Docker on the server and build the image: docker build -t rca-copilot:latest docker/copilot "
-        "(also set COPILOT_GITHUB_TOKEN in the server's environment)."
-    )
+        return f"Upgrade the {agent.name} CLI on the server so it supports the required options."
+    if token_var in reason:
+        return f"Set {token_var} in the server's environment and restart the server."
+    return f"Ensure the {agent.name} {agent.runtime or 'docker'} runtime is installed and ready on the server."
 
 
 @dataclass
@@ -351,23 +375,40 @@ class _Run:
                 f"the server does not report its agents ({self.capabilities_error})",
                 "Upgrade the server to the same version as this client.",
             )
-        agent = next((a for a in caps.agents if a.name == caps.default_agent), None)
-        if agent is None:
-            return Check("agent", title, "fail", f"the default agent {caps.default_agent!r} is not configured")
-        runtime = f" ({agent.runtime})" if agent.runtime else ""
-        if not agent.enabled:
+        enabled = [a for a in caps.agents if a.enabled]
+        if not enabled:
+            default = next((a for a in caps.agents if a.name == caps.default_agent), None)
+            if default is None:
+                return Check(
+                    "agent", title, "warn",
+                    f"the default agent {caps.default_agent!r} is disabled or not configured",
+                    "Enable an agent in [agents] or [execution].enabled_agents on the server. /status and /pull work without it.",
+                )
             return Check(
-                "agent", title, "warn", f"{agent.name} is disabled on the server: {agent.reason}",
-                "Enable it in [agents] section of the server's configuration or set AGENT_<name>_ENABLED=true. /status and /pull work without it.",
+                "agent", title, "warn", f"{default.name} is disabled on the server: {default.reason}",
+                "Enable it in [agents] section of the server's configuration or [execution].enabled_agents. /status and /pull work without it.",
             )
-        if not agent.available:
-            flags = f"; missing options: {', '.join(agent.missing_flags)}" if agent.missing_flags else ""
-            return Check(
-                "agent", title, "fail", f"{agent.name}{runtime} is not ready: {agent.reason or 'unavailable'}{flags}",
-                _agent_hint(agent),
-            )
-        version = f" {agent.version}" if agent.version else ""
-        return Check("agent", title, "ok", f"{agent.name}{version}{runtime} is ready")
+        broken = [a for a in enabled if not a.available]
+        if broken:
+            details = []
+            hints = []
+            for agent in broken:
+                runtime = f" ({agent.runtime})" if agent.runtime else ""
+                flags = f"; missing options: {', '.join(agent.missing_flags)}" if agent.missing_flags else ""
+                details.append(f"{agent.name}{runtime} is not ready: {agent.reason or 'unavailable'}{flags}")
+                hints.append(_agent_hint(agent))
+            return Check("agent", title, "fail", "; ".join(details), " ".join(dict.fromkeys(hints)))
+        if len(enabled) == 1:
+            agent = enabled[0]
+            runtime = f" ({agent.runtime})" if agent.runtime else ""
+            version = f" {agent.version}" if agent.version else ""
+            return Check("agent", title, "ok", f"{agent.name}{version}{runtime} is ready")
+        ready = []
+        for agent in enabled:
+            runtime = f" ({agent.runtime})" if agent.runtime else ""
+            version = f" {agent.version}" if agent.version else ""
+            ready.append(f"{agent.name}{version}{runtime}")
+        return Check("agent", title, "ok", f"{', '.join(ready)} are ready")
 
     # 8 -------------------------------------------------------------- remote tree
     def _remote_tree(self) -> Check:

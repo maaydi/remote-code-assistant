@@ -168,6 +168,17 @@ class RcaCompleter(Completer):
                 if short_id(job.id).startswith(word):
                     yield Completion(short_id(job.id), start_position=-len(word), display_meta=job.status)
             return
+        if previous == "--agent":
+            caps = self.context.capabilities
+            agent_candidates = (
+                [(a.name, "agent") for a in caps.agents if a.enabled]
+                if caps is not None
+                else [("copilot", "agent"), ("claude", "agent")]
+            )
+            for name, meta in agent_candidates:
+                if name.startswith(word):
+                    yield Completion(name, start_position=-len(word), display_meta=meta)
+            return
         if word.startswith("-"):
             for option in resolved.options():
                 if option.startswith(word):

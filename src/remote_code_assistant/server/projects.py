@@ -81,6 +81,7 @@ class ProjectRuntime:
     jobs: JobManager | None = None
     settings: AgentConfig = field(default_factory=lambda: AgentConfig(name="copilot", enabled=False))
     agent_configs: tuple[AgentConfig, ...] = field(default_factory=tuple)
+    default_agent: str | None = None
 
     @property
     def root(self) -> Path:

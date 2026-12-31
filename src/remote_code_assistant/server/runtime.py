@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 
 from remote_code_assistant.config import AgentConfig
@@ -22,6 +23,15 @@ from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.path_validator import safe_join, validate_symlink_target
 from remote_code_assistant.sync.applier import FileApplier, backup_base
 from remote_code_assistant.sync.conflicts import DeleteAction, WriteAction
+
+PROVIDER_DOCKER_ENV: dict[str, dict[str, str]] = {
+    "copilot": {"COPILOT_HOME": "/tmp/copilot"},
+    "claude": {"CLAUDE_CONFIG_DIR": "/tmp/claude"},
+}
+
+
+def _agent_label(name: str) -> str:
+    return "Copilot" if name == "copilot" else name.capitalize()
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -77,16 +87,17 @@ class HostRuntime(ExecutionRuntime):
         }
 
     def inspect(self) -> tuple[str, str]:
+        label = _agent_label(self.settings.name)
         executable = shutil.which(os.path.expanduser(self.settings.executable))
         if executable is None:
             raise ConfigurationError(
-                "host Copilot CLI was not found; install it or configure copilot.executable"
+                f"host {label} CLI was not found; install it or configure {self.settings.name}.executable"
             )
         executable = str(Path(executable).resolve())
         if os.name == "nt" and Path(executable).suffix.lower() in {".cmd", ".bat", ".ps1"}:
             raise ConfigurationError(
-                "host execution requires a native copilot.exe, not a shell wrapper; "
-                "configure copilot.executable to the official native executable"
+                f"host execution requires a native {self.settings.name}.exe, not a shell wrapper; "
+                f"configure {self.settings.name}.executable to the official native executable"
             )
         outputs = []
         for option in ("--version", "--help"):
@@ -97,10 +108,10 @@ class HostRuntime(ExecutionRuntime):
                     encoding="utf-8", errors="replace", timeout=30, check=False,
                 )
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                raise ConfigurationError(f"cannot inspect host Copilot CLI: {exc}") from exc
+                raise ConfigurationError(f"cannot inspect host {label} CLI: {exc}") from exc
             if result.returncode:
                 raise ConfigurationError(
-                    f"cannot inspect host Copilot CLI (exit {result.returncode}): "
+                    f"cannot inspect host {label} CLI (exit {result.returncode}): "
                     f"{result.stderr.strip() or result.stdout.strip()}"
                 )
             outputs.append(result.stdout)
@@ -112,6 +123,7 @@ class HostRuntime(ExecutionRuntime):
     ) -> subprocess.Popen[bytes]:
         if self.executable is None:
             raise ConfigurationError("host runtime has not been inspected")
+        label = _agent_label(self.settings.name)
         env = self._environment()
         if token:
             env[self.token_env] = token
@@ -126,7 +138,7 @@ class HostRuntime(ExecutionRuntime):
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
                 )
             except (OSError, ValueError) as exc:
-                raise ConfigurationError(f"cannot start host Copilot CLI: {exc}") from exc
+                raise ConfigurationError(f"cannot start host {label} CLI: {exc}") from exc
             self.processes[job_id] = process
             return process
 
@@ -135,13 +147,14 @@ class HostRuntime(ExecutionRuntime):
             process = self.processes.get(job_id)
         if process is None:
             return
+        label = _agent_label(self.settings.name)
         if os.name != "nt":
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 return
             except OSError as exc:
-                raise ConfigurationError(f"cannot stop host Copilot process group: {exc}") from exc
+                raise ConfigurationError(f"cannot stop host {label} process group: {exc}") from exc
             return
         if process.poll() is not None:
             return
@@ -152,10 +165,10 @@ class HostRuntime(ExecutionRuntime):
                 timeout=15, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ConfigurationError(f"cannot stop host Copilot process tree: {exc}") from exc
+            raise ConfigurationError(f"cannot stop host {label} process tree: {exc}") from exc
         if result.returncode and process.poll() is None:
             raise ConfigurationError(
-                f"cannot stop host Copilot process tree: {result.stderr.strip() or result.stdout.strip()}"
+                f"cannot stop host {label} process tree: {result.stderr.strip() or result.stdout.strip()}"
             )
 
     def finish(self, job_id: str) -> list[str]:
@@ -171,11 +184,12 @@ class HostRuntime(ExecutionRuntime):
 class DockerRuntime(ExecutionRuntime):
     def __init__(
         self, root: Path, settings: AgentConfig, *, forbidden_secrets: tuple[str, ...] = (),
-        token_env: str = "COPILOT_GITHUB_TOKEN",
+        token_env: str = "COPILOT_GITHUB_TOKEN", extra_env: Mapping[str, str] | None = None,
     ) -> None:
         self.root = root.resolve()
         self.settings = settings
         self.token_env = token_env
+        self.extra_env = dict(extra_env) if extra_env is not None else dict(PROVIDER_DOCKER_ENV.get(settings.name, {}))
         self.forbidden_secrets = tuple(secret.encode("utf-8") for secret in forbidden_secrets if secret)
         if not settings.image or settings.image.startswith("-") or any(c.isspace() for c in settings.image):
             raise ConfigurationError("invalid Docker image name")
@@ -183,7 +197,7 @@ class DockerRuntime(ExecutionRuntime):
         self.docker_env: dict[str, str] | None = None
         self.user = "1000:1000" if os.name == "nt" else f"{os.getuid()}:{os.getgid()}"
         if os.name != "nt" and os.getuid() == 0:
-            raise ConfigurationError("Copilot execution requires a non-root server account")
+            raise ConfigurationError(f"{_agent_label(settings.name)} execution requires a non-root server account")
 
     def _files(self, root: Path) -> dict[str, tuple[str, str]]:
         result: dict[str, tuple[str, str]] = {}
@@ -224,16 +238,20 @@ class DockerRuntime(ExecutionRuntime):
         return result
 
     def _base(self, *, network: bool) -> list[str]:
+        env_flags: list[str] = []
+        for key, value in self.extra_env.items():
+            env_flags.extend(("--env", f"{key}={value}"))
         return [
             "docker", "run", "--rm", "--init", "--read-only", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--pids-limit=256",
             "--memory=2g", "--cpus=2", "--user", self.user,
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
-            "--env", "HOME=/tmp", "--env", "COPILOT_HOME=/tmp/copilot",
+            "--env", "HOME=/tmp", *env_flags,
             *([] if network else ["--network=none"]),
         ]
 
     def inspect(self) -> tuple[str, str]:
+        label = _agent_label(self.settings.name)
         env = os.environ.copy()
         try:
             if env.get("DOCKER_CONTEXT") or not env.get("DOCKER_HOST"):
@@ -246,7 +264,7 @@ class DockerRuntime(ExecutionRuntime):
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
             raise ConfigurationError(f"cannot determine Docker context: {exc}") from exc
         if not (host.startswith("unix:///") or host.startswith("npipe:////./pipe/")):
-            raise ConfigurationError("Copilot requires a local Docker daemon (Unix socket or local named pipe)")
+            raise ConfigurationError(f"{label} requires a local Docker daemon (Unix socket or local named pipe)")
         env.pop("DOCKER_CONTEXT", None)
         env["DOCKER_HOST"] = host
         self.docker_env = env
@@ -256,10 +274,10 @@ class DockerRuntime(ExecutionRuntime):
             try:
                 result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False, env=env)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                raise ConfigurationError(f"cannot inspect Copilot in Docker: {exc}") from exc
+                raise ConfigurationError(f"cannot inspect {label} in Docker: {exc}") from exc
             if result.returncode:
                 raise ConfigurationError(
-                    f"cannot inspect Copilot in Docker (exit {result.returncode}): {result.stderr.strip()}"
+                    f"cannot inspect {label} in Docker (exit {result.returncode}): {result.stderr.strip()}"
                 )
             outputs.append(result.stdout)
         return outputs[0].strip(), outputs[1]
@@ -269,8 +287,9 @@ class DockerRuntime(ExecutionRuntime):
     ) -> subprocess.Popen[bytes]:
         if self.docker_env is None:
             raise ConfigurationError("Docker runtime has not been inspected")
+        label = _agent_label(self.settings.name)
         if not gitcmd.git_dir(self.root).resolve().is_relative_to(self.root):
-            raise ConfigurationError("Copilot execution requires Git metadata inside the project directory")
+            raise ConfigurationError(f"{label} execution requires Git metadata inside the project directory")
         temp = tempfile.TemporaryDirectory(prefix="rca-agent-")
         workspace = Path(temp.name) / "workspace"
         try:
@@ -369,8 +388,10 @@ class DockerRuntime(ExecutionRuntime):
 
 def create_runtime(
     root: Path, settings: AgentConfig, *, forbidden_secrets: tuple[str, ...] = (),
-    token_env: str = "COPILOT_GITHUB_TOKEN",
+    token_env: str = "COPILOT_GITHUB_TOKEN", extra_env: Mapping[str, str] | None = None,
 ) -> ExecutionRuntime:
     if settings.runtime == "host":
         return HostRuntime(root, settings, token_env=token_env)
-    return DockerRuntime(root, settings, forbidden_secrets=forbidden_secrets, token_env=token_env)
+    return DockerRuntime(
+        root, settings, forbidden_secrets=forbidden_secrets, token_env=token_env, extra_env=extra_env,
+    )

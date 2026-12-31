@@ -7,6 +7,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -20,7 +21,7 @@ from remote_code_assistant.config import AgentConfig
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.domain.models import ChangeSet, ChangeSetRequest, FileChangeSummary, SkippedFile
 from remote_code_assistant.models import AgentRequest, JobLogs, JobResponse
-from remote_code_assistant.server.agents import AgentRegistry, CodingAgent
+from remote_code_assistant.server.agents import AgentRegistry, CodingAgent, missing_token_message
 from remote_code_assistant.server.notify import Notifier
 from remote_code_assistant.server.store import JobStore, StoredJob
 from remote_code_assistant.sync.snapshot_service import SnapshotService
@@ -102,6 +103,7 @@ class JobManager:
         registry: AgentRegistry | None = None,
         agent_settings: dict[str, AgentConfig] | None = None,
         agent_tokens: dict[str, str | None] | None = None,
+        redact_secrets: tuple[str, ...] = (),
     ) -> None:
         self.service = service
         self.name = name or service.root.name  # the project's public name (not necessarily its folder name)
@@ -115,6 +117,14 @@ class JobManager:
         default_name = agent.name or "copilot"
         self.agent_settings = agent_settings if agent_settings is not None else {default_name: settings}
         self.agent_tokens = agent_tokens if agent_tokens is not None else {default_name: token}
+        secrets = sorted(
+            {value for value in (token, *self.agent_tokens.values(), *redact_secrets) if value},
+            key=len, reverse=True,
+        )
+        pattern = "|".join(re.escape(secret) for secret in secrets)
+        self._secret_pattern = re.compile(pattern) if pattern else None
+        self._stream_secret_pattern = re.compile(pattern.encode("utf-8")) if pattern else None
+        self._redaction_tail = max((len(secret.encode("utf-8")) - 1 for secret in secrets), default=0)
         self.store = store
         self.notifier = notifier
         self.lock = threading.RLock()
@@ -140,6 +150,9 @@ class JobManager:
     @property
     def persistent(self) -> bool:
         return self.store is not None
+
+    def redact(self, text: str) -> str:
+        return self._secret_pattern.sub("[REDACTED]", text) if self._secret_pattern is not None else text
 
     def _persist(self, job: _Job) -> None:
         """Write the job's record (lock held)."""
@@ -176,8 +189,7 @@ class JobManager:
         if request.timeout is not None and request.timeout > settings.max_timeout:
             raise ConfigurationError("requested timeout exceeds the server limit")
         if not request.dry_run and agent.requires_token and not token:
-            variable = "COPILOT_GITHUB_TOKEN" if request.agent == "copilot" else f"{request.agent.upper()}_TOKEN"
-            raise ConfigurationError(f"{variable} is not configured on the server")
+            raise ConfigurationError(missing_token_message(request.agent, verb="configured"))
         if token and ("\n" in token or "\r" in token):
             raise ConfigurationError(f"{request.agent} token contains a newline")
         with self.lock:
@@ -350,6 +362,7 @@ class JobManager:
             version, arguments = agent.prepare_arguments(
                 request.prompt, request.model, allow_all=request.allow_all, fusion_tier=request.fusion_tier,
             )
+            version = self.redact(version)
             with self.lock:
                 job.response.version = version
             self._append(job, f"Agent version: {version}\n")
@@ -387,7 +400,7 @@ class JobManager:
                 if process.stdout is not None:
                     process.stdout.close()
                 for warning in agent.finish(job.response.id):
-                    self._append(job, warning + "\n", notice=True)
+                    self._append(job, self.redact(warning) + "\n", notice=True)
             with self.lock:
                 job.response.exit_code = exit_code
             snapshot = self.service.create_change_set(ChangeSetRequest())
@@ -401,9 +414,7 @@ class JobManager:
                 if exit_code != 0 and not job.stop_reason:
                     job.response.error = f"{job.response.agent} exited with code {exit_code}"
         except Exception as exc:
-            message = str(exc)
-            if job.token:
-                message = message.replace(job.token, "[REDACTED]")
+            message = self.redact(str(exc))
             log.error("%s job %s failed: %s", job.response.agent, job.response.id, message)
             with self.lock:
                 job.response.status = "failed"
@@ -486,31 +497,32 @@ class JobManager:
                 try:
                     (job.agent or self.agent).cancel(job.response.id)
                 except ConfigurationError as exc:
-                    self._append(job, f"Failed to stop execution: {exc}\n")
-                    log.error("failed to stop job %s: %s", job.response.id, exc)
+                    message = self.redact(str(exc))
+                    self._append(job, f"Failed to stop execution: {message}\n")
+                    log.error("failed to stop job %s: %s", job.response.id, message)
                 # Retry until the execution exits, including startup races.
                 finished.wait(0.5)
 
     def _read_output(self, job: _Job, fd: int) -> None:
-        token = (job.token or "").encode("utf-8")
+        pattern = self._stream_secret_pattern
         pending = b""
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
             chunk = os.read(fd, 4096)
             pending += chunk
-            safe_length = max(0, len(pending) - max(len(token) - 1, 0)) if chunk else len(pending)
+            # Keep enough bytes to match a credential that straddles two reads.
+            safe_length = max(0, len(pending) - self._redaction_tail) if chunk else len(pending)
             output = bytearray()
-            while token:
-                index = pending.find(token)
-                if index < 0 or index >= safe_length:
-                    break
-                consumed = index + len(token)
-                output.extend(pending[:index])
-                output.extend(b"[REDACTED]")
-                pending = pending[consumed:]
-                safe_length = max(0, safe_length - consumed)
-            output.extend(pending[:safe_length])
-            pending = pending[safe_length:]
+            consumed = 0
+            if pattern is not None:
+                for match in pattern.finditer(pending):
+                    if match.start() >= safe_length:
+                        break
+                    output.extend(pending[consumed:match.start()])
+                    output.extend(b"[REDACTED]")
+                    consumed = match.end()
+            output.extend(pending[consumed:safe_length])
+            pending = pending[max(consumed, safe_length):]
             self._append(job, decoder.decode(bytes(output), final=not chunk))
             if not chunk:
                 return
