@@ -1,22 +1,21 @@
-# Operating RCA v4 as a service
+# Operating RCA v5 as a service
 
 ## Persistence
 
-Jobs and their logs survive a restart. State lives outside the served project:
+Jobs and their logs survive a restart. State lives outside the projects root, and each project keeps its own
+jobs and logs:
 
-- default: `%LOCALAPPDATA%\remote-code-assistant\<project>-<hash>` on Windows or
+- no `state_dir`: each project uses `%LOCALAPPDATA%\remote-code-assistant\<project>-<hash>` on Windows or
   `$XDG_STATE_HOME/remote-code-assistant/<project>-<hash>` on Linux and macOS (`XDG_STATE_HOME` defaults to
-  `~/.local/state`). The hash comes from the resolved repository path;
-- override with `rca server --state-dir DIR` or `[server] state_dir`;
-- layout: `jobs.jsonl` (append-only, last record per job wins) and `logs/<job-id>.log`.
+  `~/.local/state`); the hash comes from the resolved repository path. This is the folder a 4.x single-project
+  server used, so the history survives the upgrade. The audit log goes to a `server-<hash>` folder next to them,
+  keyed by the projects root;
+- with `rca server --state-dir DIR` or `[server] state_dir`: `<state_dir>/projects/<name>/` per project, and
+  `<state_dir>/audit.jsonl` for the server;
+- layout of a project folder: `jobs.jsonl` (append-only, last record per job wins) and `logs/<job-id>.log`.
 
-With several projects, each project keeps its own jobs and logs:
-
-- no `state_dir`: every project uses its default folder above (named after its repository folder), and the
-  audit log goes to a `server-<hash>` folder next to them;
-- with `state_dir`: `<state_dir>/projects/<name>/` per project, and `<state_dir>/audit.jsonl` for the server.
-
-A single project keeps the layout above unchanged.
+A project's folder is created the first time the project is used. Renaming a repository folder makes it a new
+project with a new history.
 
 The prompt is never stored, only a SHA-256 digest used for idempotency. Logs are redacted
 before they are written. Jobs that were still running when the server stopped come back
@@ -25,7 +24,7 @@ as `failed` with the error `INTERRUPTED`. Job changes (`/pull --job`) are not ke
 `[server]` settings: `persist` (default `true`), `retention_days` (default 30),
 `audit_log` (default `true`), `rate_limit_per_minute` (default 600, `0` disables).
 Jobs older than the retention, or beyond the history limit, are removed at start-up and
-when the history is full. The state directory and token file must not be inside the served project.
+when the history is full. The state directory and token file must not be inside the projects root.
 
 ## Tokens and scopes
 
@@ -45,14 +44,16 @@ Scopes: `read` (projects, capabilities, jobs, sync, changes, recent Git commits)
 on create or rotate; the file holds SHA-256 digests (mode 0600). The server re-reads the
 file when it changes, so create, rotate and revoke need no restart. Missing scope gives 403.
 
-`--projects` limits a token to the named projects on a multi-project server; without it the token reaches
-all of them, as does `RCA_TOKEN`. A limited token sees only its projects in `/projects` and gets 403 for the
-others. Rotating keeps the projects. `rca token list` shows them.
+`--projects` limits a token to the named projects; without it the token reaches all of them, as does `RCA_TOKEN`.
+A limited token sees only its projects in `/ls`, and the others answer 404 like projects that do not exist.
+The names need not exist yet: a project cloned into the projects root later is covered. Rotating keeps the
+projects. `rca token list` shows them.
 
-## Several projects
+## Projects
 
-List repositories as `[projects.<name>] path = "..."` entries (see
-[Several projects on one server](../README.md#several-projects-on-one-server)).
+Set `[server] projects_root` (or `rca server --projects-root PATH`): every Git repository directly inside it is a
+project named after its folder, found while the server runs, with no restart needed after a clone. Hide folders
+with `[server] exclude = ["glob", ...]`. See [Projects](../README.md#projects).
 Each project has its own job lock; `[execution] max_concurrent_jobs` (default 1) bounds jobs running at once across
 projects and may exceed 1 only when all enabled agents use the Docker runtime. A job refused because the limit is used up
 answers 409. `/info` shows the limit as `N jobs at once`.

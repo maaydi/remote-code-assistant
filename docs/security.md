@@ -4,7 +4,7 @@ Read this before exposing a server. To report a vulnerability privately, see [..
 
 ## Who is trusted
 
-RCA v4 separates access into `read`, `run`, and `checkpoint` [token scopes](operations.md#tokens-and-scopes).
+RCA v5 separates access into `read`, `run`, and `checkpoint` [token scopes](operations.md#tokens-and-scopes).
 Tokens can also be limited to named projects. The shared `RCA_TOKEN` grants every scope on every project.
 A token with `run` access can start a coding agent with the permissions of the selected runtime, so grant
 that scope only to clients you trust to run code in that environment.
@@ -54,15 +54,22 @@ Be explicit about these when deciding who may hold a token and where the server 
   detected. Tests pin the literal behavior; this limitation is documented here. Secrets stored in browser or OS
   credential stores in host mode cannot be redacted reliably.
 - **Agents and permitted tools may send project content over the network** (to the model provider, for example).
-- **Ignored and sensitive files**: do not place server credentials, TLS keys or secrets inside the exposed project
-  directory. Keep server configuration and TLS files outside it.
+- **Ignored and sensitive files**: do not place server credentials, TLS keys or secrets inside the projects root.
+  Keep server configuration, TLS, token and state files outside it (the server refuses state and token files
+  inside it, and configuration and TLS files when agents are enabled).
+- **Everything cloned into the projects root is served.** The operator controls exposure through that folder
+  and `[server] exclude`. Discovery takes direct children only and never follows symlinks or Windows junctions,
+  so a link cannot expose a folder outside the root. Project names from requests are checked against the project
+  name pattern before any file system access and are only looked up among the discovered folders, never joined
+  to a path. A request for an unknown name rescans the folder at most once a second.
 - **A forced termination of the server** can leave a Docker container running; remove it with
   `docker rm -f rca-<job-id>`.
 - **The prompt history file** (optional `[tui]` extra) stores what you type, prompts included, in the `history`
   file next to your client configuration (readable by you only where the OS supports it). Do not type secrets into
   prompts, or set `RCA_NO_HISTORY=1` to keep no history.
 - **Several projects share one server account.** Project-limited tokens (`rca token create NAME --projects a,b`)
-  keep a client away from the other projects' names, snapshots, jobs and commits (403 or 404), but the projects
+  keep a client away from the other projects' names, snapshots, jobs and commits (always 404, the same answer as
+  for a project that does not exist, so a limited token cannot learn which other projects exist), but the projects
   run under the same OS account and the same Docker daemon: this is access control, not isolation between
   tenants. Do not expose repositories to one server that their readers should not share an account with. The
   API returns project names only, never server paths, and the client never sends paths.

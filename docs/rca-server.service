@@ -6,16 +6,16 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=rca
-WorkingDirectory=/srv/project
+WorkingDirectory=/srv/projects
 EnvironmentFile=/etc/rca/environment
-ExecStart=/usr/local/bin/rca server --project /srv/project --host 127.0.0.1 --port 8765
+ExecStart=/usr/local/bin/rca server --projects-root /srv/projects --host 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/srv/project /var/lib/rca
+ReadWritePaths=/srv/projects /var/lib/rca
 Environment=XDG_STATE_HOME=/var/lib/rca
 
 [Install]

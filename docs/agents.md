@@ -1,4 +1,4 @@
-# Agents in RCA v4: setup, limits and design
+# Agents in RCA v5: setup, limits and design
 
 This page covers [server setup](#setup) and [provider interfaces](#provider-and-execution-interfaces).
 The threat model is in [security.md](security.md).
