@@ -1,7 +1,8 @@
-"""Authenticated RCA API for one or several projects, compatible with Git sync clients."""
+"""Authenticated RCA API over the projects of one server, compatible with Git sync clients."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ from remote_code_assistant.models import (
     JobLogs,
     JobResponse,
     JobsResponse,
+    ProjectInfo,
     ProjectsResponse,
 )
 from remote_code_assistant.security.tokens import CHECKPOINT, READ, RUN, TokenStore
@@ -32,7 +34,9 @@ from remote_code_assistant.server.capabilities import COPILOT, CapabilityService
 from remote_code_assistant.server.commit import CommitService
 from remote_code_assistant.server.jobs import JobManager
 from remote_code_assistant.server.projects import (
+    InvalidProjectNameError,
     ProjectAccessError,
+    ProjectCatalog,
     ProjectRegistry,
     ProjectRequiredError,
     ProjectRuntime,
@@ -46,7 +50,7 @@ log = getLogger(__name__)
 
 
 def create_app(
-    projects: SnapshotService | ProjectRegistry,
+    projects: SnapshotService | ProjectCatalog,
     token: str | None,
     *,
     max_request_bytes: int = 1024 * 1024,
@@ -59,11 +63,13 @@ def create_app(
     agents: list[AgentConfig] | None = None,
     settings: Settings | None = None,
 ) -> FastAPI:
-    """``projects`` is a :class:`ProjectRegistry`, or a single service (then ``jobs`` and ``agent_config`` describe it)."""
+    """``projects`` is a catalog (``rca server``: the projects found in its projects root), or a single service
+    (then ``jobs`` and ``agent_config`` describe it)."""
     configured_agents = tuple((settings.agents if settings is not None else []) if agents is None else agents)
-    if isinstance(projects, ProjectRegistry):
+    registry: ProjectCatalog
+    if isinstance(projects, ProjectCatalog):
         registry = projects
-        if configured_agents:
+        if configured_agents and isinstance(registry, ProjectRegistry):
             for runtime in registry:
                 if not runtime.agent_configs:
                     runtime.agent_configs = configured_agents
@@ -85,32 +91,59 @@ def create_app(
             ]
         )
     started_at = datetime.now(UTC)
-    capabilities = {
-        runtime.name: CapabilityService(
-            root=runtime.root,
-            name=runtime.name,
-            version=__version__,
-            started_at=started_at,
-            tls=tls,
-            jobs=runtime.jobs,
-            agent_config=runtime.settings,
-            agents=runtime.agent_configs,
-        )
-        for runtime in registry
-    }
-    committers = {runtime.name: CommitService(runtime.service, runtime.jobs, runtime.name) for runtime in registry}
+    # Per project, made on first use (projects come and go while the server runs). Keyed by name, and remade
+    # when the name now stands for another runtime (a folder that was removed and cloned again).
+    services_lock = threading.Lock()
+    capability_services: dict[str, tuple[ProjectRuntime, CapabilityService]] = {}
+    commit_services: dict[str, tuple[ProjectRuntime, CommitService]] = {}
 
-    def lookup(request: Request, name: str | None) -> ProjectRuntime:
-        """The project a request means, if the token may use it; remembers it for the route and the audit log."""
+    def capabilities_of(runtime: ProjectRuntime) -> CapabilityService:
+        with services_lock:
+            cached = capability_services.get(runtime.name)
+            if cached is None or cached[0] is not runtime:
+                cached = runtime, CapabilityService(
+                    root=runtime.root,
+                    name=runtime.name,
+                    version=__version__,
+                    started_at=started_at,
+                    tls=tls,
+                    jobs=runtime.jobs,
+                    agent_config=runtime.settings,
+                    agents=runtime.agent_configs,
+                )
+                capability_services[runtime.name] = cached
+            return cached[1]
+
+    def committer_of(runtime: ProjectRuntime) -> CommitService:
+        with services_lock:
+            cached = commit_services.get(runtime.name)
+            if cached is None or cached[0] is not runtime:
+                cached = runtime, CommitService(runtime.service, runtime.jobs, runtime.name)
+                commit_services[runtime.name] = cached
+            return cached[1]
+
+    def allowed_projects(request: Request) -> frozenset[str] | None:
         principal = getattr(request.state, "principal", None)
+        return principal.projects if principal is not None else None
+
+    def find(request: Request, name: str | None) -> ProjectRuntime:
+        """The project ``name`` means to this token, as an HTTP error when there is none.
+
+        A project the token may not use gets the same 404 as one that does not exist, so a limited token
+        cannot learn which other projects the server has.
+        """
         try:
-            runtime = registry.resolve(name, principal.projects if principal is not None else None)
-        except ProjectRequiredError as exc:
+            return registry.resolve(name, allowed_projects(request))
+        except (ProjectRequiredError, InvalidProjectNameError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except UnknownProjectError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ProjectAccessError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail=str(UnknownProjectError(exc.name))) from exc
+
+    def lookup(request: Request, name: str | None) -> ProjectRuntime:
+        """The project a request means, if the token may use it; remembers it for the route and the audit log."""
+        runtime = find(request, name)
         request.state.runtime = runtime
         request.state.service = runtime.service
         request.state.project = runtime.name
@@ -157,11 +190,18 @@ def create_app(
     app.state.registry = registry
     require = app.state.require
 
-    # Not tied to one project: lists the ones this token may use (names only, never paths).
+    # Not tied to one project: lists the ones this token may use (names only, never paths). ``refresh`` rescans
+    # the projects root instead of answering from the last scan (a few seconds old at most).
     @app.get("/api/v1/projects", response_model=ProjectsResponse, dependencies=require(READ, project=False))
-    def list_projects(http: Request) -> ProjectsResponse:
-        principal = getattr(http.state, "principal", None)
-        return ProjectsResponse(projects=registry.names(principal.projects if principal is not None else None))
+    def list_projects(http: Request, refresh: bool = False) -> ProjectsResponse:
+        return ProjectsResponse(projects=registry.names(allowed_projects(http), refresh=refresh))
+
+    # One project by name: what ``/use NAME`` asks before switching. 404 "no project with name ..." otherwise.
+    @app.get("/api/v1/projects/{name}", response_model=ProjectInfo, dependencies=require(READ, project=False))
+    def get_project(http: Request, name: str) -> ProjectInfo:
+        runtime = find(http, name)
+        names = enabled_agents(runtime)
+        return ProjectInfo(name=runtime.name, agents=names, execution_enabled=runtime.jobs is not None and bool(names))
 
     def manager(runtime: ProjectRuntime) -> JobManager:
         if runtime.jobs is None:
@@ -195,7 +235,7 @@ def create_app(
 
     @app.get("/api/v1/capabilities", response_model=CapabilitiesResponse, dependencies=read)
     def get_capabilities(request: Request, refresh: bool = False) -> CapabilitiesResponse:
-        response = capabilities[current(request).name].capabilities(refresh=refresh)
+        response = capabilities_of(current(request)).capabilities(refresh=refresh)
         actor = getattr(request.state, "actor", None)
         scopes = app.state.tokens.scopes_of(actor) if actor else []
         limited_to = app.state.tokens.projects_of(actor) if actor else []
@@ -292,7 +332,7 @@ def create_app(
     def run_commit(http: Request, body: CommitRequest) -> CommitResponse:
         runtime = lookup(http, body.project)
         try:
-            return committers[runtime.name].commit(body)
+            return committer_of(runtime).commit(body)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:

@@ -32,7 +32,7 @@ class ImportCommits(Command):
         if not 1 <= count <= MAX_IMPORT_COMMITS:
             raise ConfigurationError(f"/import-commits requires a count from 1 to {MAX_IMPORT_COMMITS}")
         project = context.require_project()
-        root = context.local_project
+        root = context.require_local_clone()
         target = import_target(root)
         question = f"Cherry-pick the last {count} commit(s) from {project!r} onto LOCAL branch {target.branch!r}?"
         if not parsed.has("--yes") and not output.confirm(question):

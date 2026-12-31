@@ -31,7 +31,7 @@ def test_unknown_project_metadata_is_rejected(repo, method, path):
     with TestClient(create_app(make_service(repo), TOKEN)) as api:
         response = api.request(method, path, headers=AUTH, params={"project": "../other"})
         assert response.status_code == 404
-        assert "unknown project" in response.json()["detail"]
+        assert response.json()["detail"] == 'no project with name "../other"'
 
 
 def test_client_project_metadata_is_sent_and_isolated_between_sessions(repo):

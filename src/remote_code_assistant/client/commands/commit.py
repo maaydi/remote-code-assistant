@@ -34,7 +34,7 @@ class Commit(Command):
         message = parsed.get("--message") or ""
         if not message.strip():
             raise ConfigurationError('/commit requires a message: /commit -m "message"')
-        service = LocalCommitService(context.local_project)
+        service = LocalCommitService(context.require_local_clone())
         plan = service.plan()
         if plan is None:
             output.say(output.LOCAL, "nothing to commit: no /pull is on record in this clone (or it was undone).")

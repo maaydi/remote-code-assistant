@@ -38,7 +38,7 @@ def context(repo):
     with HttpClient(
         "http://testserver", TOKEN, metadata=ClientMetadata(), http_client=TestClient(app),
     ) as connection:
-        yield CommandContext(connection, repo, default_registry())
+        yield CommandContext(connection, repo.parent, default_registry())  # the projects root holds the clone
 
 
 @pytest.fixture
@@ -101,10 +101,10 @@ def test_help_groups_commands_in_documented_order_and_hides_aliases(context, cap
     sections = ["Session", "Inspect", "Run", "Sync", "Remote Git"]
     positions = [out.index(f"\n{name}\n") for name in sections]
     assert positions == sorted(positions)
-    for visible in ("/help", "/use", "/exit", "/projects", "/status", "/jobs", "/logs", "/run", "/prompts", "/cancel",
+    for visible in ("/help", "/use", "/exit", "/ls", "/status", "/jobs", "/logs", "/run", "/prompts", "/cancel",
                     "/pull", "/commit", "/checkpoint"):
         assert f"  {visible} " in out or f"  {visible}\n" in out
-    for hidden in ("/fetch", "/copilot", "/job ", "/cd", "/quit "):
+    for hidden in ("/fetch", "/copilot", "/job ", "/cd", "/projects", "/quit "):
         assert f"  {hidden}" not in out
 
 
@@ -183,7 +183,7 @@ def test_use_confirms_the_only_project(session, repo, capsys):
 
 
 def test_use_rejects_an_unknown_project(session, repo):
-    with pytest.raises(ConfigurationError, match=f"unknown project 'other'.*available: {repo.name}"):
+    with pytest.raises(ConfigurationError, match='no project with name "other" on the server'):
         run_line(session, "/use other")
     assert session.project == repo.name
 
@@ -417,34 +417,32 @@ def test_cancel_reports_the_requested_state(session, repo, monkeypatch, capsys):
 
 
 # ----------------------------------------------------------- session and parsing
-def test_projects_lists_the_server_projects(session, repo, capsys):
-    run_line(session, "/projects")
+def test_ls_lists_the_server_projects_and_marks_the_current_one(session, repo, capsys):
+    run_line(session, "/ls")
     out = capsys.readouterr().out
-    assert "[remote] projects:" in out and f"  {repo.name}" in out
+    assert f"* {repo.name}  {repo}" in out
     with pytest.raises(ConfigurationError, match="takes no arguments"):
-        run_line(session, "/projects extra")
+        run_line(session, "/ls extra")
 
 
-@pytest.mark.parametrize("projects, message", [
-    ([], "exposes no project"),
-    (["first", "second"], r"exposes 2 projects \(first, second\).*--use NAME"),
-])
-def test_connection_refuses_to_guess_the_project(context, monkeypatch, projects, message):
+@pytest.mark.parametrize("projects", [[], ["first", "second"]])
+def test_outside_any_project_folder_the_connection_selects_nothing(context, monkeypatch, projects):
     monkeypatch.setattr("remote_code_assistant.client.shell.HttpClient", lambda *args, **kwargs: context.connection)
-    monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=projects))
+    monkeypatch.setattr(context.connection, "projects", lambda **kwargs: ProjectsResponse(projects=projects))
     settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
-    with pytest.raises(ConfigurationError, match=message):
-        with open_context(settings):
-            pytest.fail("invalid project discovery must not open a session")
-    assert context.project is None
+    with open_context(settings) as opened:  # the current directory is no project's folder
+        assert opened.project is None and opened.projects == projects
 
 
-def test_connection_automatically_selects_project_name_with_spaces(context, monkeypatch):
+def test_the_connection_selects_the_project_of_the_current_folder(context, repo, monkeypatch):
     monkeypatch.setattr("remote_code_assistant.client.shell.HttpClient", lambda *args, **kwargs: context.connection)
-    monkeypatch.setattr(context.connection, "projects", lambda: ProjectsResponse(projects=["my app"]))
+    monkeypatch.setattr(
+        context.connection, "projects", lambda **kwargs: ProjectsResponse(projects=["other", repo.name]),
+    )
+    monkeypatch.chdir(repo / "src")
     settings = Settings.model_validate({"client": {"server_url": "http://localhost"}})
     with open_context(settings) as opened:
-        assert opened.project == "my app"
+        assert opened.project == repo.name and opened.local_project == repo.resolve()
 
 
 @pytest.mark.parametrize("line, message", [
@@ -453,8 +451,9 @@ def test_connection_automatically_selects_project_name_with_spaces(context, monk
     ("/pull --force --skip-conflicts", "mutually exclusive"),
     ("/pull --bogus", "unknown option --bogus for /pull"),
     ("/pull extra", "takes no arguments"),
-    ("/pull", "no project discovered"),
-    ("/status", "no project discovered"),
+    ("/pull", "no project selected"),
+    ("/status", "no project selected"),
+    ("/jobs", "no project selected"),
     ("/status --bogus", "unknown option --bogus"),
     ("/checkpoint", "requires a message"),
     ('/checkpoint -m "x" -m "y"', "duplicate option --message"),
@@ -545,7 +544,7 @@ def test_doctor_prints_each_check_with_its_fix_and_a_summary(session, capsys):
         assert title in out
     assert f"  {ok} Server reachable" in out and f"  {warn} Transport security" in out
     assert out.count("Fix:") == 2
-    assert f"7 ok{output.separator()}2 warning(s)" in out
+    assert f"8 ok{output.separator()}2 warning(s)" in out
     assert "Server started 2" in out and "job history is cleared when it restarts" in out
 
 
@@ -559,13 +558,14 @@ def test_doctor_json_writes_only_the_document_to_stdout(session, capsys):
 
 
 def test_doctor_exits_1_when_a_check_fails(session, tmp_path, capsys):
-    session.local_project = tmp_path  # not a Git clone
+    session.projects_root = tmp_path / "root"
+    (session.projects_root / session.project).mkdir(parents=True)  # the project's folder is no Git clone
     with pytest.raises(typer.Exit) as stopped:
         run_line(session, "/doctor")
     assert stopped.value.exit_code == 1
     out = capsys.readouterr().out
     assert f"{output.status_mark('fail')} Local Git working tree" in out
-    assert "Fix: cd into your local clone" in out and "1 failed" in out
+    assert "a Git working tree (git init or clone)" in out and "1 failed" in out
     with pytest.raises(typer.Exit):
         run_line(session, "/doctor --json")  # the same exit code in JSON mode
     assert json.loads(capsys.readouterr().out)["ok"] is False

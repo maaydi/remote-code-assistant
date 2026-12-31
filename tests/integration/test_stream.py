@@ -152,7 +152,7 @@ def test_client_maps_stream_errors_to_the_usual_exceptions(served):
 def session(served):
     api, repo = served
     connection = HttpClient("http://testserver", TOKEN, metadata=ClientMetadata(project=repo.name), http_client=api)
-    return CommandContext(connection, repo, default_registry())
+    return CommandContext(connection, repo.parent, default_registry())
 
 
 def test_run_follows_the_job_over_the_stream_without_polling(session, monkeypatch, capsys):

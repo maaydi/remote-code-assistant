@@ -14,14 +14,22 @@ from remote_code_assistant.domain.exceptions import ConfigurationError
 
 MiB = 1024 * 1024
 
-# A project name becomes a folder name (job history) and an URL query value, so it is kept plain.
+# A project is a folder directly inside the server's ``projects_root``; its name is the folder name. The name is
+# also an URL query value and a folder of the job history, so only plain names are served.
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
 
 
+def is_project_name(name: str) -> bool:
+    """Whether ``name`` may be served as a project (and so whether a folder of that name is one)."""
+    return bool(PROJECT_NAME.fullmatch(name)) and not name.endswith(".") and (
+        name.split(".")[0].lower() not in _DEVICE_NAMES
+    )
+
+
 def check_project_name(name: str) -> str:
-    """``name`` if it is a valid ``[projects.<name>]`` key, else ``ValueError`` saying what is allowed."""
-    if not PROJECT_NAME.fullmatch(name) or name.endswith(".") or name.split(".")[0].lower() in _DEVICE_NAMES:
+    """``name`` if it is a valid project name, else ``ValueError`` saying what is allowed."""
+    if not is_project_name(name):
         raise ValueError(
             f"project name {name!r} is not allowed: use 1-64 letters, digits, '.', '_' or '-', "
             "starting with a letter or digit, and not a reserved device name"
@@ -36,15 +44,19 @@ class _Section(BaseModel):
 class ServerSettings(_Section):
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1, le=65535)
-    project: Path | None = None
+    # Every Git repository directly inside this folder is a project, named after its folder. Rescanned while the
+    # server runs, so a new clone is served without a restart.
+    projects_root: Path | None = None
+    # Folder-name globs (``fnmatch``, case-insensitive) that are never served, e.g. ``["archive-*"]``.
+    exclude: list[str] = Field(default_factory=list)
     tls_cert: Path | None = None
     tls_key: Path | None = None
     max_request_bytes: int = Field(default=1 * MiB, gt=0)
     max_file_bytes: int = Field(default=100 * MiB, gt=0)
     max_total_bytes: int = Field(default=1024 * MiB, gt=0)
     cache_ttl_seconds: float = Field(default=600, gt=0)
-    # Jobs, their logs and the audit log live here (outside the project). Default: a per-project folder under
-    # the user's state directory.
+    # The audit log lives here and each project's jobs below ``projects/<name>`` (outside ``projects_root``).
+    # Default: a per-project folder under the user's state directory, and one per server for the audit log.
     state_dir: Path | None = None
     persist: bool = True
     retention_days: int = Field(default=30, gt=0)
@@ -76,23 +88,14 @@ class ExecutionSettings(_Section):
     max_concurrent_jobs: int = Field(default=1, ge=1, le=64)
 
 
-class ProjectSettings(_Section):
-    """One ``[projects.<name>]`` table. The server reads ``path``, the client reads ``local_path``."""
-
-    path: Path | None = None  # server: the Git repository this project serves
-    enabled: bool = True  # server: ``false`` keeps the entry but does not serve it
-    local_path: Path | None = None  # client: where this project's clone lives on this machine
-
-
 class ClientSettings(_Section):
     server_url: str | None = None
-    project: Path | None = None
+    # The folder holding this machine's clones: project ``NAME`` is ``<projects_root>/NAME``. Unset: the parent
+    # of the Git clone you are in, otherwise the current directory.
+    projects_root: Path | None = None
     timeout: float = Field(default=120.0, gt=0)
     ca_cert: Path | None = None
     verify_tls: bool = True
-    # Which of the server's projects to work on when it exposes several (``rca --use NAME``). Unset: the
-    # project whose ``[projects.<name>] local_path`` is the current clone, or the server's only project.
-    use: str | None = None
 
     @property
     def verify(self) -> bool | str:
@@ -184,8 +187,6 @@ class Settings(_Section):
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     # Client-side task templates for ``/run @name key=value``; a free-form table, not overridable by environment.
     prompts: dict[str, str] = Field(default_factory=dict)
-    # ``[projects.<name>]``: the server's repositories (``path``) and/or the client's clones (``local_path``).
-    projects: dict[str, ProjectSettings] = Field(default_factory=dict)
     agents: list[AgentConfig] = Field(default_factory=list)
     # Set by the loader; neither is part of the configuration itself.
     config_file: Path | None = Field(default=None, exclude=True)
@@ -194,13 +195,6 @@ class Settings(_Section):
     @classmethod
     def _valid_templates(cls, value: dict[str, str]) -> dict[str, str]:
         validate_templates(value)
-        return value
-
-    @field_validator("projects")
-    @classmethod
-    def _valid_project_names(cls, value: dict[str, ProjectSettings]) -> dict[str, ProjectSettings]:
-        for name in value:
-            check_project_name(name)
         return value
 
     @model_validator(mode="after")

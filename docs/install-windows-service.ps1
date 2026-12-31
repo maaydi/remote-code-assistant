@@ -1,12 +1,12 @@
 param(
-    [Parameter(Mandatory)] [string] $Project,
+    [Parameter(Mandatory)] [string] $ProjectsRoot,  # folder whose Git repositories are served
     [string] $Rca = (Get-Command rca).Source,
     [int] $Port = 8765,
     [string] $Name = "rca-server"
 )
 # Registers `rca server` with NSSM if available, otherwise as a Scheduled Task at start-up.
 # Set RCA_TOKEN (machine scope) or use `rca token create` before starting.
-$arguments = "server --project `"$Project`" --port $Port"
+$arguments = "server --projects-root `"$ProjectsRoot`" --port $Port"
 $nssm = Get-Command nssm -ErrorAction SilentlyContinue
 if ($nssm) {
     & nssm install $Name $Rca $arguments

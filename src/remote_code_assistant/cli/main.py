@@ -14,10 +14,10 @@ from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import handle_errors, mask_secret
 from remote_code_assistant.cli.tokens import tokens_app
 from remote_code_assistant.client.commands.doctor import run_standalone
+from remote_code_assistant.client.projects import projects_root as client_projects_root
 from remote_code_assistant.client.shell import open_context, open_local_context, run_shell
 from remote_code_assistant.config import (
     LOCAL_CONFIG_NAME,
-    ProjectSettings,
     Settings,
     load_settings,
     render_toml,
@@ -25,7 +25,6 @@ from remote_code_assistant.config import (
     write_settings,
 )
 from remote_code_assistant.domain.exceptions import ConfigurationError
-from remote_code_assistant.git import cmd as gitcmd
 from remote_code_assistant.security.authentication import generate_token
 from remote_code_assistant.server.cli import server
 
@@ -89,10 +88,13 @@ def main(
     version: Annotated[bool, typer.Option("--version", callback=_version, is_eager=True)] = False,
     config: Annotated[Path | None, typer.Option("--config", "-c", help="Configuration file.")] = None,
     server_url: Annotated[str | None, typer.Option("--server", help="Remote server URL.")] = None,
-    project: Annotated[Path | None, typer.Option("--project", "-p", help="Corresponding local Git repository.")] = None,
-    use: Annotated[
-        str | None,
-        typer.Option("--use", help="Server project to work on when it exposes several (see rca projects)."),
+    projects_root: Annotated[
+        Path | None,
+        typer.Option(
+            "--projects-root",
+            help="Folder holding your clones; project NAME is <projects_root>/NAME (default: the parent of the "
+            "clone you are in). Commands run on the project whose folder you are in.",
+        ),
     ] = None,
     token: Annotated[str | None, typer.Option(help="Shared token; prefer RCA_TOKEN.")] = None,
     ca_cert: Annotated[Path | None, typer.Option("--ca-cert")] = None,
@@ -107,11 +109,10 @@ def main(
         "overrides": {
             "client": {
                 "server_url": server_url,
-                "project": project,
+                "projects_root": projects_root,
                 "ca_cert": ca_cert,
                 "verify_tls": False if insecure else None,
                 "timeout": timeout,
-                "use": use,
             },
             "security": {"token": token},
         },
@@ -127,7 +128,14 @@ def init(
     path: Annotated[Path | None, typer.Option("--path")] = None,
     local: Annotated[bool, typer.Option("--local", help="Write configuration in the current directory.")] = False,
     server_url: Annotated[str | None, typer.Option("--server-url")] = None,
-    project: Annotated[Path | None, typer.Option("--project", "-p", help="Project path on this machine.")] = None,
+    projects_root: Annotated[
+        Path | None,
+        typer.Option(
+            "--projects-root",
+            help="Server: the folder whose Git repositories are served. Client: the folder holding your clones "
+            "(default: the parent of the clone you are in).",
+        ),
+    ] = None,
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8765,
     token: Annotated[str | None, typer.Option(help="Shared server token; generated only for server setup.")] = None,
@@ -140,43 +148,43 @@ def init(
     if target.exists() and not force:
         raise ConfigurationError(f"{target} already exists (use --force to overwrite)")
     settings = _load(ctx.obj["config"], ctx.obj["overrides"])
-    root = project.expanduser().resolve() if project else None
+    root = projects_root.expanduser().resolve() if projects_root else None
     client_url = server_url or settings.client.server_url
     secret = token or settings.token
     if client_url:
         if not secret:
             raise ConfigurationError("server token is not configured; use --token or RCA_TOKEN")
+        root = root or client_projects_root(settings)
+        if not root.is_dir():
+            raise ConfigurationError(f"projects root is not a directory: {root}")
         settings = _load(
             ctx.obj["config"],
             {
                 **ctx.obj["overrides"],
-                "client": {
-                    **ctx.obj["overrides"]["client"],
-                    "server_url": client_url,
-                    "project": gitcmd.repo_root(root or settings.client.project or Path.cwd()),
-                },
+                "client": {**ctx.obj["overrides"]["client"], "server_url": client_url, "projects_root": root},
                 "security": {"token": secret},
             },
         )
         with open_context(settings) as context:
-            typer.echo(f"Remote project: {context.require_project()}")
-            typer.echo(f"Local project: {context.local_project}")
-            chosen, clone, several = context.require_project(), context.local_project, len(context.projects) > 1
-        if several:
-            # A server with several projects: remember which project this clone is, so later commands find it
-            # without --use (and a pull can never land in the wrong clone).
-            entry = settings.projects.get(chosen) or ProjectSettings()
-            entry.local_path = gitcmd.repo_root(clone)
-            settings.projects[chosen] = entry
-            settings.client.use = None
-            typer.echo(f"Mapped project {chosen!r} to this clone ([projects.{chosen}] local_path).")
+            names = context.projects
+            typer.echo(f"Server projects: {', '.join(names) if names else '(none yet)'}")
+            typer.echo(f"Projects root: {context.projects_root}")
+            cloned = [name for name in names if (context.projects_root / name).is_dir()]
+            typer.echo(f"Cloned here: {', '.join(cloned) if cloned else '(none yet)'}")
     else:
+        if root is not None and not root.is_dir():
+            raise ConfigurationError(f"projects root is not a directory: {root}")
+        if root is None and settings.server.projects_root is None:
+            typer.echo(
+                "Note: set [server].projects_root (the folder whose Git repositories are served) before running "
+                "rca server, or pass --projects-root PATH to rca init or rca server."
+            )
         secret = secret or generate_token()
         settings = _load(
             ctx.obj["config"],
             {
                 **ctx.obj["overrides"],
-                "server": {"host": host, "port": port, "project": root},
+                "server": {"host": host, "port": port, "projects_root": root},
                 "security": {"token": secret},
             },
         )
@@ -209,7 +217,7 @@ def _flags(**enabled: bool) -> list[str]:
 @app.command("info", cls=UniqueOptionsCommand)
 @handle_errors
 def info(ctx: typer.Context) -> None:
-    """Show the connection, versions, project and whether the server's agent is ready."""
+    """Show the connection, versions, the project of this folder and whether the server's agent is ready."""
     _selected_command(ctx, "/info")
 
 
@@ -224,18 +232,11 @@ def doctor(
     run_standalone(_load(ctx.obj["config"], ctx.obj["overrides"]), as_json=as_json)
 
 
-@app.command("projects", cls=UniqueOptionsCommand)
+@app.command("ls", cls=UniqueOptionsCommand)
 @handle_errors
-def projects(ctx: typer.Context) -> None:
-    """List the projects the server offers you and the local clone each is mapped to."""
-    _selected_command(ctx, "/projects")
-
-
-@app.command("use", cls=UniqueOptionsCommand)
-@handle_errors
-def use(ctx: typer.Context, project: Annotated[str | None, typer.Argument(help="Project name.")] = None) -> None:
-    """Check that a project exists and which local clone it maps to. Other commands choose with `rca --use NAME`."""
-    _selected_command(ctx, join(["/use", *([project] if project else [])]))
+def ls(ctx: typer.Context) -> None:
+    """List the server's projects and where each one's clone is on this machine (<projects_root>/NAME)."""
+    _selected_command(ctx, "/ls")
 
 
 @app.command("status", cls=UniqueOptionsCommand)

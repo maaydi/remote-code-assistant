@@ -73,12 +73,12 @@ def test_invalid_prompt_template_placeholders_are_rejected(tmp_path):
 def test_write_settings_round_trips_windows_paths_and_quotes(tmp_path):
     path = tmp_path / "cfg" / "config.toml"
     settings = load_settings(env={}, overrides={
-        "client": {"project": r"C:\dev\my app", "server_url": "http://h:1"},
+        "client": {"projects_root": r"C:\dev\my projects", "server_url": "http://h:1"},
         "security": {"token": 'quote"token-1234567890'},
     })
     write_settings(path, settings)
     again = load_settings(path, env={})
-    assert str(again.client.project) == str(Path(r"C:\dev\my app"))
+    assert str(again.client.projects_root) == str(Path(r"C:\dev\my projects"))
     assert again.client.server_url == "http://h:1"
     assert again.token == 'quote"token-1234567890'
 

@@ -14,9 +14,7 @@ from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import ConfigurationError
 from remote_code_assistant.security.authentication import MIN_TOKEN_LENGTH, generate_token
 from remote_code_assistant.security.tokens import TokenStore
-from remote_code_assistant.server.operations import build_operations
-from remote_code_assistant.server.projects import resolve_specs
-from remote_code_assistant.sync.snapshot_service import SnapshotService
+from remote_code_assistant.server.operations import build_server_operations
 
 LABEL = "Remote Code Assistant server"
 TOKEN_ENV = "RCA_TOKEN"
@@ -28,9 +26,17 @@ def serve(
     *,
     app_factory: Callable[..., FastAPI],
 ) -> None:
-    """Start the server for the configured projects (default: the current directory as the only one)."""
+    """Serve every Git repository directly inside ``[server].projects_root``."""
     ss = settings.server
-    specs = resolve_specs(settings)
+    if ss.projects_root is None:
+        raise ConfigurationError(
+            "no projects root configured: set [server].projects_root (or --projects-root PATH, "
+            "RCA_SERVER_PROJECTS_ROOT) to the folder that contains the repositories to serve"
+        )
+    projects_root = ss.projects_root.expanduser()
+    if not projects_root.is_dir():
+        raise ConfigurationError(f"projects root is not a directory: {projects_root}")
+    projects_root = projects_root.resolve()
     if bool(ss.tls_cert) != bool(ss.tls_key):
         raise ConfigurationError("--tls-cert and --tls-key must be provided together")
 
@@ -52,29 +58,17 @@ def serve(
                  "Only use this on a trusted network, or configure --tls-cert/--tls-key or an SSH tunnel.")
 
     logging.basicConfig(level=log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    operations = build_operations(settings, specs, secret)
+    operations = build_server_operations(settings, projects_root, secret)
     if operations.state_dir:
         typer.echo(f"State (jobs, audit log): {operations.state_dir}", err=True)
-    services = {
-        spec.name: SnapshotService(
-            spec.root,
-            max_file_bytes=ss.max_file_bytes,
-            max_total_bytes=ss.max_total_bytes,
-            cache_ttl_seconds=ss.cache_ttl_seconds,
-        )
-        for spec in specs
-    }
     app = app_factory(
-        services, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert), ops=operations,
+        projects_root, secret, max_request_bytes=ss.max_request_bytes, tls=bool(ss.tls_cert), ops=operations,
     )
+    names = app.state.registry.names(refresh=True)
     scheme = "https" if ss.tls_cert else "http"
     address = f"{scheme}://{ss.host}:{ss.port}"
-    if len(specs) == 1:
-        typer.echo(f"{LABEL} serving {specs[0].root} on {address}  (Ctrl+C to stop)")
-    else:
-        typer.echo(f"{LABEL} serving {len(specs)} projects on {address}  (Ctrl+C to stop)")
-        for spec in specs:
-            typer.echo(f"  {spec.name}: {spec.root}")
+    found = f"{len(names)} found: {', '.join(names)}" if names else "none found yet; clone repositories into it"
+    typer.echo(f"{LABEL} serving projects from {projects_root} ({found}) on {address}  (Ctrl+C to stop)")
     uvicorn.run(
         app,
         host=ss.host,

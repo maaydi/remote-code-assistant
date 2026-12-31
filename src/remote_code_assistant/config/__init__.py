@@ -6,11 +6,11 @@ from remote_code_assistant.config.models import (
     ClientSettings,
     ExecutionSettings,
     NotificationSettings,
-    ProjectSettings,
     SecuritySettings,
     ServerSettings,
     Settings,
     check_project_name,
+    is_project_name,
 )
 from remote_code_assistant.config.paths import LOCAL_CONFIG_NAME, user_config_path
 
@@ -20,11 +20,11 @@ __all__ = [
     "ClientSettings",
     "ExecutionSettings",
     "NotificationSettings",
-    "ProjectSettings",
     "SecuritySettings",
     "ServerSettings",
     "Settings",
     "check_project_name",
+    "is_project_name",
     "load_settings",
     "render_toml",
     "user_config_path",

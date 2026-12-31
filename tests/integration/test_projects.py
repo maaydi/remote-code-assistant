@@ -1,4 +1,4 @@
-"""R5 (3.4): one server, several projects, chosen by name."""
+"""One server, several projects, chosen by name (the fixed in-process catalog; folders: test_folder_projects)."""
 
 import json
 import time
@@ -95,7 +95,7 @@ def test_projects_lists_names_only_and_every_project_route_needs_one(repos, tmp_
             missing = api.get(path, headers=AUTH)
             assert missing.status_code == 400 and "alpha, beta" in missing.json()["detail"], path
             unknown = api.get(path, params={"project": "gamma"}, headers=AUTH)
-            assert unknown.status_code == 404 and unknown.json()["detail"] == "unknown project: gamma", path
+            assert unknown.status_code == 404 and unknown.json()["detail"] == 'no project with name "gamma"', path
         assert api.post("/api/v1/changes", headers=AUTH, json={}).status_code == 400
         assert api.get("/health").status_code == 200  # never about a project
 
@@ -146,7 +146,8 @@ def test_commit_bundle_honors_read_scope_and_project_access(repos, tmp_path):
     with TestClient(create_app(build(repos), None, tokens=store)) as api:
         assert api.get(path, params={"project": "alpha", "count": 1}).status_code == 401
         assert api.get(path, params={"project": "alpha", "count": 1}, headers=bearer(runner)).status_code == 403
-        assert api.get(path, params={"project": "beta", "count": 1}, headers=bearer(reader)).status_code == 403
+        # a project the token may not use looks exactly like one that does not exist
+        assert api.get(path, params={"project": "beta", "count": 1}, headers=bearer(reader)).status_code == 404
         exported = api.get(path, params={"project": "alpha", "count": 1}, headers=bearer(reader))
         assert exported.status_code == 200, exported.text
         assert exported.headers["Content-Type"] == "application/x-git-bundle"
@@ -250,7 +251,7 @@ def test_a_job_for_an_unknown_project_is_refused_before_anything_starts(repos):
     registry = build(repos)
     with TestClient(create_app(registry, TOKEN)) as api:
         refused = api.post(EXECUTE, headers=AUTH, json=job_request("gamma"))
-        assert refused.status_code == 404 and "unknown project" in refused.json()["detail"]
+        assert refused.status_code == 404 and refused.json()["detail"] == 'no project with name "gamma"'
         assert api.post("/api/v1/agents/other/execute", headers=AUTH, json=job_request("alpha")).status_code == 404
     assert all(runtime.jobs.list() == [] for runtime in registry)
 
@@ -288,16 +289,20 @@ def test_a_token_limited_to_projects_sees_and_uses_only_those(repos, tmp_path):
         assert api.get("/api/v1/projects", headers=everyone).json() == {"projects": ["alpha", "beta"]}
         assert api.get("/api/v1/projects", headers=AUTH).json() == {"projects": ["alpha", "beta"]}
         assert api.get("/api/v1/status", params={"project": "alpha"}, headers=alice).status_code == 200
+        # beta exists, but to alice it is answered exactly like a project that does not
         denied = api.get("/api/v1/status", params={"project": "beta"}, headers=alice)
-        assert denied.status_code == 403 and "no access to project 'beta'" in denied.json()["detail"]
+        missing = api.get("/api/v1/status", params={"project": "nope"}, headers=alice)
+        assert denied.status_code == missing.status_code == 404
+        assert denied.json()["detail"] == 'no project with name "beta"'
+        assert api.get("/api/v1/projects/beta", headers=alice).json() == denied.json()
         assert api.get("/api/v1/status", params={"project": "beta"}, headers=everyone).status_code == 200
         # every kind of route is guarded, including those that carry the project in the body
-        assert api.post(EXECUTE, headers=alice, json=job_request("beta")).status_code == 403
+        assert api.post(EXECUTE, headers=alice, json=job_request("beta")).status_code == 404
         assert api.post(EXECUTE, headers=alice, json=job_request("alpha")).status_code == 202
         added = {"path": "x", "operation": "added", "mode": "100644", "size": 1, "sha256": "0" * 64, "oid": "1" * 40}
         commit = {"project": "beta", "message": "m", "files": [added]}
-        assert api.post("/api/v1/checkpoint", headers=alice, json=commit).status_code == 403
-        assert api.get("/api/v1/jobs", params={"project": "beta"}, headers=alice).status_code == 403
+        assert api.post("/api/v1/checkpoint", headers=alice, json=commit).status_code == 404
+        assert api.get("/api/v1/jobs", params={"project": "beta"}, headers=alice).status_code == 404
         caps = api.get("/api/v1/capabilities", params={"project": "alpha"}, headers=alice).json()
         assert caps["token_projects"] == ["alpha"]
         assert api.get("/api/v1/capabilities", params={"project": "alpha"}, headers=AUTH).json()["token_projects"] == []

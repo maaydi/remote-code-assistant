@@ -18,14 +18,25 @@ from remote_code_assistant.client.commands import default_registry
 from remote_code_assistant.client.commands.info import agent_summary, load_capabilities, transport_label
 from remote_code_assistant.client.context import CommandContext
 from remote_code_assistant.client.http import HttpClient
-from remote_code_assistant.client.projects import choose_project, local_mappings
+from remote_code_assistant.client.projects import (
+    NO_PROJECT,
+    NO_PROJECT_HERE,
+    folder_name,
+    project_from_folder,
+    projects_root,
+)
 from remote_code_assistant.config import Settings
 from remote_code_assistant.domain.exceptions import EXIT_FAILED, ConfigurationError, RcaError
 from remote_code_assistant.models import ClientMetadata
 
 
 @contextmanager
-def open_context(settings: Settings) -> Iterator[CommandContext]:
+def open_context(settings: Settings, *, session: bool = False) -> Iterator[CommandContext]:
+    """Connect and select the project whose folder the current directory is in (``<projects_root>/NAME``).
+
+    Outside any project folder no project is selected: a ``session`` then starts without one (``/use NAME``
+    switches), and a project-scoped command run on its own fails saying how to choose.
+    """
     client = settings.client
     if not client.server_url:
         raise ConfigurationError("server URL is not configured; use --server, RCA_SERVER_URL or rca init --server-url URL")
@@ -33,36 +44,43 @@ def open_context(settings: Settings) -> Iterator[CommandContext]:
         warn("connecting over plain HTTP; use HTTPS or a trusted network/SSH tunnel.")
     if not client.verify_tls:
         warn("TLS certificate verification is disabled.")
+    here = Path.cwd()
+    root = projects_root(settings, here)
     with HttpClient(
         client.server_url, settings.token, timeout=client.timeout, verify=client.verify,
         metadata=ClientMetadata(),
     ) as connection:
-        projects = connection.projects().projects
-        mappings = local_mappings(settings)
-        name, local = choose_project(
-            projects, use=client.use, mappings=mappings, here=(client.project or Path.cwd()).expanduser(),
-        )
-        connection.metadata.project = name
+        available = connection.projects().projects
+        connection.metadata.project = project_from_folder(root, here, available)
+        message = NO_PROJECT if session else NO_PROJECT_HERE
+        folder = folder_name(root, here)
+        if connection.metadata.project is None and folder is not None:
+            message = f'no project with name "{folder}" on the server (you are in {root / folder}); {message}'
         yield CommandContext(
             connection=connection,
-            local_project=local.expanduser(),
+            projects_root=root,
             registry=default_registry(),
             verify_tls=client.verify_tls,
             prompts=dict(settings.prompts),
-            project_paths=mappings,
-            projects=list(projects),
+            projects=list(available),
+            no_project_message=message,
         )
 
 
 @contextmanager
 def open_local_context(settings: Settings) -> Generator[CommandContext, None, None]:
-    """Build a command context for a local-only operation without contacting or authenticating to a server."""
+    """Build a command context for a local-only operation without contacting or authenticating to a server.
+
+    The clone is the one the current directory is in.
+    """
+    here = Path.cwd()
     with HttpClient("http://127.0.0.1", None) as connection:
         yield CommandContext(
             connection=connection,
-            local_project=(settings.client.project or Path.cwd()).expanduser(),
+            projects_root=projects_root(settings, here),
             registry=default_registry(),
             prompts=dict(settings.prompts),
+            local_override=here,
         )
 
 
@@ -111,14 +129,18 @@ def open_reader(context: CommandContext, *, interactive: bool, plain: bool) -> L
 
 def run_shell(settings: Settings, *, plain: bool = False) -> None:
     interactive = _is_interactive()
-    with open_context(settings) as context:
+    with open_context(settings, session=True) as context:
         context.connection.health()
         url = context.connection.base_url
         output.secho(f"\n  Remote Code Assistant {__version__}", bold=True)
         output.echo(f"  Server   {url}   ({transport_label(url, context.verify_tls)})")
-        several = f"   ({len(context.projects)} projects on this server; /projects lists them)" if len(context.projects) > 1 else ""
-        output.echo(f"  Project  {context.project}  ->  {context.local_project}{several}")
-        output.echo(f"  Agent    {agent_summary(load_capabilities(context))}")
+        count = len(context.projects)
+        on_server = f"{count} project{'s' if count != 1 else ''} on the server"
+        if context.project is None:
+            output.echo(f"  Projects {on_server}: /ls to list, /use NAME to switch")
+        else:
+            output.echo(f"  Project  {context.project}  ->  {context.local_project}   ({on_server}; /ls lists them)")
+            output.echo(f"  Agent    {agent_summary(load_capabilities(context))}")
         output.echo("\n  /help for commands, /doctor if something looks wrong.\n")
         reader = open_reader(context, interactive=interactive, plain=plain)
         reader.start()
@@ -132,7 +154,7 @@ def run_shell(settings: Settings, *, plain: bool = False) -> None:
 def _loop(context: CommandContext, reader: LineReader, interactive: bool) -> None:
     while context.running:
         try:
-            prompt = f"{context.project} > " if context.project else "> "
+            prompt = f"{context.project} > " if context.project else "~ > "
             line = reader.read(prompt)
             context.registry.dispatch(line, context)
         except EOFError:

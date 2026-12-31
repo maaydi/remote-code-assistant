@@ -21,6 +21,15 @@ class ProjectsResponse(BaseModel):
     projects: list[str]
 
 
+class ProjectInfo(BaseModel):
+    """One project (``GET /api/v1/projects/{name}``): its name and what can run in it. Never a path."""
+
+    name: str
+    # Enabled agent names, from configuration only (no agent CLI is started to answer).
+    agents: list[str] = Field(default_factory=list)
+    execution_enabled: bool = False
+
+
 class AgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

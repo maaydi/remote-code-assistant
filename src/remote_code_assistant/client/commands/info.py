@@ -23,9 +23,11 @@ def transport_label(url: str, verify_tls: bool = True) -> str:
 def load_capabilities(context: CommandContext, *, fresh: bool = False) -> CapabilitiesResponse | None:
     """What the server reports about itself, remembered for the session unless ``fresh``.
 
-    ``None`` means the server is too old to have the route. Unreachable servers and rejected tokens are
-    errors, not an absent answer.
+    ``None`` means no project is selected (capabilities are per project), or the server is too old to have the
+    route. Unreachable servers and rejected tokens are errors, not an absent answer.
     """
+    if context.project is None:
+        return None
     if context.capabilities is not None and not fresh:
         return context.capabilities
     try:
@@ -41,8 +43,13 @@ def default_agent(capabilities: CapabilitiesResponse) -> AgentCapability | None:
     return next((a for a in capabilities.agents if a.name == capabilities.default_agent), None)
 
 
-def agent_summary(capabilities: CapabilitiesResponse | None) -> str:
-    """One line such as ``copilot 1.0.114 (docker) · ready`` for the banner and /info."""
+def agent_summary(capabilities: CapabilitiesResponse | None, *, project: str | None = "") -> str:
+    """One line such as ``copilot 1.0.114 (docker) · ready`` for the banner and /info.
+
+    ``project`` is ``None`` when no project is selected: agents are per project, so there is nothing to say yet.
+    """
+    if project is None:
+        return "depends on the project; select one with /use NAME"
     if capabilities is None:
         return "unknown (this server does not report its agents)"
     agent = default_agent(capabilities)
@@ -68,7 +75,7 @@ class Info(Command):
 
     def documentation(self) -> str:
         return (
-            "/info - Show the connection (URL, TLS), versions, project, local path, and whether the server's "
+            "/info - Show the connection (URL, TLS), versions, project, its clone here, and whether the server's "
             "agent is ready. Example: /info"
         )
 
@@ -93,11 +100,15 @@ class Info(Command):
                 rows.append((
                     "Token", f"{capabilities.token_name}{dot}scopes: {', '.join(capabilities.scopes) or 'none'}{only}",
                 ))
-        rows.append(("Project", f"{context.require_project()}  ->  {context.local_project}"))
-        if len(context.projects) > 1:
-            others = ", ".join(name for name in context.projects if name != context.project)
-            rows.append(("Others", f"{others}   (/use NAME to switch)"))
-        rows.append(("Agent", agent_summary(capabilities)))
+        if context.project is None:
+            rows.append(("Project", "none selected   (/ls lists them, /use NAME switches)"))
+        else:
+            rows.append(("Project", f"{context.project}  ->  {context.local_project}"))
+        rows.append(("Root", f"{context.projects_root}   (this machine's projects folder)"))
+        others = [name for name in context.projects if name != context.project]
+        if others:
+            rows.append(("Others", f"{', '.join(others)}   (/use NAME to switch)"))
+        rows.append(("Agent", agent_summary(capabilities, project=context.project)))
         if capabilities is not None:
             limits = capabilities.limits
             parallel = f"{dot}{limits.max_concurrent_jobs} jobs at once" if limits.max_concurrent_jobs > 1 else ""

@@ -182,7 +182,7 @@ def test_as_patch_reports_up_to_date_without_writing(repo_pair, client_factory, 
 
 def test_as_patch_cannot_be_combined_with_options_that_apply(pair):
     _, local, client = pair
-    context = CommandContext(client, local, default_registry())
+    context = CommandContext(client, local.parent, default_registry())
     context.connection.metadata.project = "my-app"
     for option in ("--to-branch rca/x", "--dry-run", "--yes"):
         with pytest.raises(ConfigurationError, match="as-patch"):

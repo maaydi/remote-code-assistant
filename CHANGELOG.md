@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [5.0.0] - 2026-12-31
+
+### Added
+- `[server].projects_root` (`rca server --projects-root PATH`, `RCA_SERVER_PROJECTS_ROOT`): every Git
+  repository directly inside it is a project named after its folder. Projects are discovered while the server
+  runs, so a new clone is served without a restart and a removed one stops answering (a running job finishes
+  first). Each project's runtime is built on first use.
+- `[server].exclude`: folder-name globs that are never served. Hidden folders, invalid names, names that differ
+  only in letter case, nested repositories, symlinks and Windows junctions are never served.
+- `[client].projects_root` (`--projects-root`, `RCA_CLIENT_PROJECTS_ROOT`): project `NAME` is
+  `<projects_root>/NAME`. Default: the parent of the clone you are in, otherwise the current directory.
+- `/ls` (and `rca ls`) lists the server's projects with their clones on this machine and marks the one in use.
+- `GET /api/v1/projects/{name}` returns one project (`name`, `agents`, `execution_enabled`) or 404
+  `no project with name "NAME"`. `GET /api/v1/projects?refresh=true` rescans the projects root.
+- `/doctor` has a *Projects root* check.
+
+### Changed
+- The project is the folder you are in: one-shot commands (`rca status`, `rca pull`, ...) work on
+  `<projects_root>/NAME` when run inside it. A session starts there, or with no project (prompt `~ >`).
+- `/use NAME` switches the session to any project the server has, with no client mapping. `/use -` goes back,
+  and `/use` alone shows the current project. A missing local clone is a warning: remote commands (`/run`, `/jobs`,
+  `/logs`) work, local ones (`/pull`, `/diff`, `/status`, `/undo`, `/commit`, `/import-commits`, `/checkpoint`)
+  say where the clone is expected. There is no check that the clone shares history with the server.
+- On `rca server` every project-scoped route requires `project` (400 `no project selected`); invalid names are
+  400 before any file system access; unknown projects are 404 `no project with name "NAME"`.
+- A project that a limited token may not use now answers 404 like a missing project, instead of 403.
+- Without a project, *Project selected* in `/doctor` is a warning instead of a failure. A missing clone is a
+  warning, and the clone check is skipped while no project is selected.
+- State: without `state_dir`, each project keeps its per-repository folder (the one a 4.x single-project server
+  used); the audit log folder is keyed by the projects root. State and token files must be outside the
+  projects root.
+- `rca init`: the server writes `projects_root`; the client writes its `projects_root` and no per-project
+  tables.
+
+### Removed
+- `[server].project`, `[client].project`, `[client].use`, `[projects.<name>]` (`path`, `enabled`,
+  `local_path`), `RCA_SERVER_PROJECT`, `RCA_CLIENT_PROJECT`, `RCA_CLIENT_USE`. A configuration that still uses
+  them fails with a message naming the replacement.
+- `rca --project PATH`, `rca --use NAME`, `rca server --project PATH`, `rca use`, `rca projects`, `/projects`.
+
+### Upgrade
+- Upgrade the client and the server together. Replace `project = "/srv/my-app"` with
+  `projects_root = "/srv"`; this also serves the other repositories in `/srv` unless you `exclude` them.
+- Run `pip install -U .` (or `pip install -e .` in a development checkout) so the installed metadata reports 5.0.0.
+
 ## [4.0.2] - 2026-12-24
 
 ### Added

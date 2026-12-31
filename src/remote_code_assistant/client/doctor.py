@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +17,7 @@ from typing import Any, Literal
 from remote_code_assistant import __version__
 from remote_code_assistant.cli.common import url_is_plaintext_remote
 from remote_code_assistant.client.http import HttpClient
-from remote_code_assistant.client.projects import choose_project
+from remote_code_assistant.client.projects import check_local_clone, folder_name, project_from_folder
 from remote_code_assistant.domain.exceptions import (
     AuthenticationError,
     ConfigurationError,
@@ -79,17 +78,16 @@ def run_checks(
     client: HttpClient | None,
     server_url: str | None,
     verify_tls: bool,
-    local_project: Path,
+    projects_root: Path,
+    here: Path | None = None,
     client_version: str = __version__,
-    use: str | None = None,
-    mappings: Mapping[str, Path] | None = None,
 ) -> DoctorReport:
     """Run every check in order. ``client`` is ``None`` when no server URL is configured.
 
-    ``use`` and ``mappings`` are the client's project choice and ``[projects.<name>] local_path`` entries; they
-    only matter while the client has not selected a project yet (a session has).
+    ``projects_root`` is this machine's projects folder. A session has selected its project already (or none);
+    a standalone run takes the project whose folder ``here`` (the current directory) is in.
     """
-    return _Run(client, server_url, verify_tls, local_project, client_version, use, dict(mappings or {})).run()
+    return _Run(client, server_url, verify_tls, projects_root, here, client_version).run()
 
 
 # ----------------------------------------------------------------------- helpers
@@ -131,10 +129,9 @@ class _Run:
     client: HttpClient | None
     server_url: str | None
     verify_tls: bool
-    local_project: Path
+    projects_root: Path
+    here: Path | None
     client_version: str
-    use: str | None = None
-    mappings: dict[str, Path] = field(default_factory=dict)
     health: HealthResponse | None = None
     authorized: bool = False
     projects: list[str] = field(default_factory=list)
@@ -151,11 +148,12 @@ class _Run:
             self._load_capabilities()  # needs the project: each one has its own agent and limits
         tls = self._tls()
         version = self._version()
+        root = self._projects_root()
         git = self._git()  # before the repository check, which needs to know whether git exists
         repo = self._repository(git)
         agent = self._agent()
         remote = self._remote_tree()
-        checks = [server, token, project, tls, version, repo, git, agent, remote]
+        checks = [server, token, project, tls, version, root, repo, git, agent, remote]
         backups = self._old_backups()
         if backups is not None:
             checks.append(backups)
@@ -220,29 +218,42 @@ class _Run:
 
     # 2b ----------------------------------------------------------------- project
     def _project(self) -> Check:
-        """The project the other checks look at, and the local clone that goes with it."""
+        """The project the other checks look at."""
         title = "Project selected"
         if not self.authorized or self.client is None:
             return _skip("project", title, "needs a reachable server and an accepted token")
-        if self.client.metadata.project is None:  # a session has chosen already; a standalone run chooses here
-            try:
-                name, local = choose_project(
-                    self.projects, use=self.use, mappings=self.mappings, here=self.local_project,
-                )
-            except ConfigurationError as exc:
-                message = str(exc)
-                return Check(
-                    "project", title, "fail", message.splitlines()[0],
-                    "Choose one with --use NAME, and map your clone: [projects.NAME] local_path = \"<clone>\" "
-                    "in the client configuration." if self.projects else
-                    "Ask the server administrator which projects your token may use (rca token list).",
-                )
-            self.client.metadata.project = name
-            self.local_project = local.expanduser()
-        self.project_chosen = True
+        if self.client.metadata.project is None and self.here is not None:  # a session has chosen already
+            self.client.metadata.project = project_from_folder(self.projects_root, self.here, self.projects)
         name = self.client.metadata.project
-        count = f" (the server exposes {len(self.projects)})" if len(self.projects) > 1 else ""
-        return Check("project", title, "ok", f"{name} -> {self.local_project}{count}")
+        if name is None:
+            folder = folder_name(self.projects_root, self.here) if self.here is not None else None
+            detail = (
+                f'no project with name "{folder}" on the server' if folder is not None else "no project selected"
+            )
+            return Check(
+                "project", title, "warn", detail,
+                f"Run rca from inside a project's clone ({self.projects_root}/NAME), or switch in a session with "
+                "/use NAME. rca ls lists the server's projects.",
+            )
+        self.project_chosen = True
+        return Check("project", title, "ok", f"{name} -> {self.projects_root / name}")
+
+    # 2c ----------------------------------------------------------- projects root
+    def _projects_root(self) -> Check:
+        title = "Projects root"
+        root = self.projects_root
+        if not root.is_dir():
+            return Check(
+                "projects_root", title, "fail", f"{root} does not exist",
+                "Set [client].projects_root to the folder that holds your clones (project NAME is "
+                "<projects_root>/NAME), or run rca from inside one of them.",
+            )
+        cloned = [name for name in self.projects if (root / name).is_dir()]
+        if not self.authorized:
+            return Check("projects_root", title, "ok", str(root))
+        return Check(
+            "projects_root", title, "ok", f"{root} ({len(cloned)} of the server's {len(self.projects)} projects here)"
+        )
 
     # 3 ------------------------------------------------------------------- tls
     def _tls(self) -> Check:
@@ -304,16 +315,24 @@ class _Run:
         return Check("git", title, "ok", result.stdout.strip())
 
     def _repository(self, git: Check) -> Check:
+        """The selected project's clone (``<projects_root>/NAME``). Missing is a warning: remote commands work."""
         title = "Local Git working tree"
         if git.status == "fail":
             return _skip("local_repo", title, "git is not available")
-        try:
-            root = gitcmd.repo_root(self.local_project)
-        except NotAGitRepositoryError as exc:
+        name = self.client.metadata.project if self.client is not None else None
+        if not self.project_chosen or name is None:
+            return _skip("local_repo", title, "no project selected")
+        clone = self.projects_root / name
+        if not clone.is_dir():
             return Check(
-                "local_repo", title, "fail", str(exc),
-                "cd into your local clone, or pass --project PATH (client.project in the config file).",
+                "local_repo", title, "warn", f"project {name!r} has no local clone yet ({clone})",
+                f"Clone or copy the project to {clone} before /pull, /diff or /status; /run, /jobs and /logs "
+                "work without it.",
             )
+        try:
+            root = check_local_clone(clone, name)
+        except (ConfigurationError, NotAGitRepositoryError) as exc:
+            return Check("local_repo", title, "fail", str(exc), f"Make {clone} a Git working tree (git init or clone).")
         self.local_root = root
         branch = gitcmd.current_branch(root)
         return Check("local_repo", title, "ok", f"{root} (branch {branch or 'detached HEAD'})")

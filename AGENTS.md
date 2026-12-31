@@ -133,6 +133,8 @@ src/remote_code_assistant/
 │   ├── capabilities.py        # CapabilityService: agent availability, version probe caching
 │   ├── cli.py                 # `rca server` command (FastAPI startup, TLS, lifespan handler)
 │   ├── commit.py              # CommitService: checkpoint guard and HEAD validation before local server commit
+│   ├── factory.py             # RuntimeFactory: builds one project's service, agents and job manager on first use
+│   ├── projects.py            # FolderProjects (projects_root discovery) and ProjectRegistry (fixed, in-process)
 │   ├── jobs.py                # JobManager: in-memory job storage, event streaming
 │   ├── runtime.py             # DockerRuntime vs HostRuntime: workspace copy, read-only root
 │   ├── startup.py             # Server init: health checks, Git repo setup
@@ -228,9 +230,25 @@ enabled = true      # Use prompt_toolkit for comfortable terminal
 history_file = ""   # Empty: use default; or path to history file
 ```
 
+### Projects (v5)
+
+The server serves every Git repository directly inside `[server].projects_root`, named after its folder,
+discovered while it runs (`server/projects.py::FolderProjects`, `discover()`); `[server].exclude` hides folders.
+The client finds project `NAME` at `[client].projects_root/NAME` (default: the parent of the current clone) and
+works on the project whose folder the current directory is in (`client/projects.py`). In a session `/ls` lists
+the server's projects and `/use NAME` (`/use -`, `/use`) switches. `GET /api/v1/projects/{name}` returns one
+project or 404 `no project with name "NAME"`; a project a limited token may not use answers the same 404.
+Local commands call `CommandContext.require_local_clone()`; remote ones `require_project()`.
+Tests: `ProjectRegistry` is the fixed in-process catalog (single project: name optional); `FolderProjects`
+always requires the project name.
+
 ### Server Config (`server.toml`)
 
 ```toml
+[server]
+projects_root = "/srv/projects"   # every Git repository directly inside is a project
+# exclude = ["archive-*"]
+
 [[agents]]
 name = "copilot"
 enabled = true
@@ -337,6 +355,15 @@ await applier.apply()  # Transactional with rollback on failure
 - Check agent readiness: `agent.status` in [`server/agents.py`](src/remote_code_assistant/server/agents.py)
 - Inspect Docker containers: `docker ps | grep rca-<job-id>`
 - Enable debug logging in server config if needed
+
+## Upgrading to v5
+
+See [Upgrading to v5](README.md#upgrading-to-v5) and [CHANGELOG.md](CHANGELOG.md). Key changes:
+
+- `[server].projects_root` / `[client].projects_root` replace `[server].project`, `[client].project`,
+  `[client].use` and `[projects.<name>]` (removed keys fail with a migration message from `config/loader.py`)
+- `/ls` replaces `/projects`; `/use NAME` switches without any mapping; `rca use`, `--use` and `--project` are removed
+- Project-scoped routes always need `project` on `rca server`; access-denied projects answer 404
 
 ## Upgrading to v4
 
@@ -472,5 +499,6 @@ Run `rca doctor`. Common issues:
 
 ## Release status
 
-RCA v4 includes the provider interface redesign, scoped tokens, rate limiting, and audit logging.
+RCA v5 serves every repository in a projects root (`/ls`, `/use`); v4 added the provider interface redesign,
+scoped tokens, rate limiting, and audit logging.
 See the [README](README.md#roadmap-and-known-limitations) for release milestones and current limitations.

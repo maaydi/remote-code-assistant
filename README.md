@@ -12,6 +12,7 @@
 - [Agent setup](#agent-setup)
 - [Security model](#security-model)
 - [Troubleshooting](#troubleshooting)
+- [Upgrading to v5](#upgrading-to-v5)
 - [Upgrading to v4](#upgrading-to-v4)
 - [Roadmap and known limitations](#roadmap-and-known-limitations)
 - [Development](#development)
@@ -22,7 +23,7 @@
 **remote machine** from the terminal of a **local machine** that has no agent installed, and bring the agent's
 changes back into your **local Git clone** for review and commit.
 
-This guide covers **RCA v4**. The HTTP API is still **v1**.
+This guide covers **RCA v5**. The HTTP API is still **v1**.
 
 ```text
   LOCAL machine (rca client)                         REMOTE machine (rca server)
@@ -80,13 +81,13 @@ install the optional extra instead: `pip install ".[tui]"`. Without it the sessi
 
 ### 2. Remote machine: create the configuration and start the server
 
-This quick start exposes one Git repository. To serve more than one, see
-[Several projects on one server](#several-projects-on-one-server).
+The server serves every Git repository directly inside one folder, its **projects root**. Each repository is a
+project named after its folder. See [Projects](#projects).
 
 Linux / macOS:
 
 ```bash
-rca init --project /opt/projects/my-app      # prints a generated token
+rca init --projects-root /opt/projects       # prints a generated token
 export RCA_TOKEN='<token printed above>'
 rca server --host 0.0.0.0 --port 8765
 ```
@@ -94,7 +95,7 @@ rca server --host 0.0.0.0 --port 8765
 Windows (PowerShell):
 
 ```powershell
-rca init --project C:\dev\my-app
+rca init --projects-root C:\dev\projects
 $env:RCA_TOKEN = '<token printed above>'
 rca server --host 0.0.0.0 --port 8765
 ```
@@ -102,7 +103,7 @@ rca server --host 0.0.0.0 --port 8765
 The server binds to `127.0.0.1` unless you pass `--host`. To let it run agents, see [Agent setup](#agent-setup).
 Plain HTTP is for trusted networks only: use [HTTPS or an SSH tunnel](#security-model) otherwise.
 
-### 3. Local machine: connect from inside your clone
+### 3. Local machine: connect from inside one of your clones
 
 Linux / macOS:
 
@@ -120,10 +121,11 @@ $env:RCA_TOKEN = '<the same token>'
 rca init --server-url http://192.168.1.100:8765
 ```
 
-`rca init` on the client validates your local Git repository, contacts the server, discovers its project name
-and saves the connection. It does not clone anything or write any project file. The local folder may have a
-different name from the server's project. If initialization cannot authenticate or discover the project, no
-configuration is written.
+`rca init` on the client contacts the server, lists its projects and saves the connection together with your
+**projects root**: the folder that holds your clones. By default that is the parent of the clone you are in;
+`--projects-root PATH` chooses another one. Project `NAME` on the server is `<projects_root>/NAME` on your
+machine, so give each clone the same folder name as on the server. `rca init` does not clone anything. If it
+cannot authenticate, no configuration is written.
 
 ### 4. Check, then work
 
@@ -349,10 +351,10 @@ and `/help <command>` for details.
 | Command | Side | What it does |
 |---|---|---|
 | `/help [command] [--all]` | — | Commands grouped as Session / Inspect / Run / Sync / Remote Git. `--all` also lists hidden commands. |
-| `/info` | — | Connection (URL, TLS state), client/server/API versions, server start time, project, local path, agent readiness, limits. |
+| `/info` | — | Connection (URL, TLS state), client/server/API versions, server start time, project and its clone, projects root, agent readiness, limits. |
 | `/doctor [--json]` | both | Ordered health checks with a fix for each problem. See [Troubleshooting](#troubleshooting). |
-| `/projects` | remote (read) | List the projects the server exposes (names only, never server paths), each with the local clone it maps to or `(no local mapping)`, and the one in use. |
-| `/use [project]` | session | Switch the session to another project. It needs a `[projects.<name>] local_path` mapping to a Git clone, so a pull can never land in the wrong clone; without a name it shows the project in use. |
+| `/ls` | remote (read) | List the server's projects (names only, never server paths), each with its clone on this machine (`<projects_root>/NAME`) or `(no local clone yet: …)`. `*` marks the project in use. |
+| `/use [NAME \| -]` | session | Switch the session to the server's project NAME; later commands run on it. An unknown name fails with `no project with name "NAME" on the server`. `-` goes back to the previous project; no argument shows the current one. A missing clone is only a warning: `/run`, `/jobs` and `/logs` work without it, while `/pull`, `/diff`, `/status` and the other local commands need it. |
 | `/status [--no-untracked]` | remote + local (read) | Remote changes grouped by Git state and operation, with local presence (`in sync`, `missing locally` or `differs locally`). |
 | `/run "task"` or `/run @template key=value` or `/run --prompt "task" [--agent NAME] [--timeout S] [--model M] [--allow-all] [--fusion-tier TIER] [--dry-run] [--idempotency-key K] [--poll]` | remote | Start an agent job and stream its output. `--agent` defaults to the server's default agent. Templates are read from client `[prompts]` configuration. |
 | `/prompts` | local (read) | List local prompt templates and the values each requires. |
@@ -424,7 +426,8 @@ Server file (remote machine):
 
 ```toml
 [server]
-project = "/opt/projects/my-app"   # the single repository exposed
+projects_root = "/opt/projects"     # every Git repository directly inside is a project
+# exclude = ["archive-*"]           # folder-name globs that are never served
 host = "127.0.0.1"
 port = 8765
 # tls_cert, tls_key, max_request_bytes, max_file_bytes, max_total_bytes
@@ -448,67 +451,62 @@ Client file (local machine):
 ```toml
 [client]
 server_url = "http://192.168.1.100:8765"
-project = "C:\\dev\\my-app"          # your local clone (defaults to the current directory)
+projects_root = "C:\\dev\\projects"  # your clones: project NAME is <projects_root>/NAME
+                                    # (default: the parent of the clone you are in)
 timeout = 120.0
 verify_tls = true
 # ca_cert
-# use = "my-api"                     # only when the server exposes several projects (or `rca --use NAME`)
 
 [prompts]
 implement = "Implement task {task}, run its tests, and fix failures."
 ```
 
-### Several projects on one server
+### Projects
 
-A server exposes several repositories by listing them as `[projects.<name>]` entries with a `path`. The name is
-what clients see; the path never leaves the server. `[server].project` stays as the shorthand for a single
-project and cannot be combined with `[projects.*] path` entries. A one-project configuration keeps working
-unchanged.
+The server is the source of truth for which projects exist. Every Git repository **directly** inside
+`[server].projects_root` is a project, named after its folder:
 
-```toml
-# Server file
-[projects.my-api]
-path = "/opt/projects/my-api"
-
-[projects.my-web]
-path = "/opt/projects/my-web"
-# enabled = false                    # keep the entry but do not expose it
-
-[execution]
-max_concurrent_jobs = 1             # jobs running at once, across all projects
+```text
+/opt/projects/              <- [server].projects_root
+├── my-api/   (Git)         -> project "my-api"
+├── my-web/   (Git)         -> project "my-web"
+├── notes/    (no .git)     -> not a project
+└── archive-2020/ (Git)     -> not served with exclude = ["archive-*"]
 ```
 
-- Each project runs **one job at a time** (its own lock). `max_concurrent_jobs` caps the total. A value above 1
-  needs every enabled `[agents.<name>]` entry to use Docker; host runtime is not isolated, so it is refused. A job that
-  would exceed the limit is refused with 409.
-- Project paths must be distinct repositories: the same repository twice, one inside another, or names that
-  differ only in case are refused at startup.
-- Every API call names its project (`project` query parameter or request body field). It is required when the
-  server exposes more than one, and `GET /api/v1/projects` returns names only. Unknown project: 404.
+- Projects are found **while the server runs**: clone a repository into the folder and it is served within
+  seconds, with no restart. Remove one and requests for it fail at once; a job still running in it finishes first.
+- Not served: hidden folders, folders matching `[server].exclude` (globs, any letter case), folders whose name
+  is not a valid project name (1–64 letters, digits, `.`, `_`, `-`), names that differ only in letter case,
+  nested repositories, and **symlinks or Windows junctions**, which are never followed, so nothing outside the
+  folder is served.
+- Each project runs **one job at a time** (its own lock), and `[execution] max_concurrent_jobs` (default 1) caps
+  the total. A value above 1 needs every enabled `[agents.<name>]` entry to use Docker, because the host runtime is
+  not isolated. A job that would exceed the limit is refused with 409.
+- Every project route names its project (`project` query parameter or request body field). On `rca server` it is
+  always required, even with one project, so adding a clone never changes what a request means.
+  `GET /api/v1/projects` returns names only, and `GET /api/v1/projects/NAME` returns one project or
+  404 `no project with name "NAME"`.
 - Tokens can be limited to some projects (`rca token create ci --scopes read --projects my-api`). Such a token
-  sees only those names and gets 403 for the others. A token without `--projects`, and `RCA_TOKEN`, reach every
-  project.
+  sees only those names, and the others answer like projects that do not exist (404). A token without
+  `--projects`, and `RCA_TOKEN`, reach every project.
 
-The client maps each project to a clone on **its** machine:
+On the client, project `NAME` lives at `<projects_root>/NAME`; there is no per-project mapping:
 
-```toml
-# Client file
-[client]
-server_url = "http://192.168.1.100:8765"
-
-[projects.my-api]
-local_path = "C:\\dev\\my-api"
-
-[projects.my-web]
-local_path = "C:\\dev\\my-web"
+```text
+C:\dev\projects\            <- [client].projects_root
+├── my-api\                 -> clone of project "my-api"
+└── my-web\                 -> clone of project "my-web"
 ```
 
-The client picks the project in this order: `--use NAME` (`client.use`, `RCA_CLIENT_USE`); the server's only
-project; the project whose `local_path` is the clone you are in. Anything else is an error that shows how to
-map the clone, because a pull must never be applied to the wrong repository. `rca init` on a several-project
-server writes the `[projects.<name>] local_path` entry for the current clone. In the session, `/projects` lists
-the names and `/use my-web` switches to another one, provided it has a mapping (otherwise: `no local mapping for
-project 'my-web'`). `/doctor` has a *Project selected* check.
+- A command run on its own (`rca status`, `rca pull`) works on the project whose folder you are in. Outside every
+  project folder it fails with `no project selected` and tells you how to choose.
+- A session (`rca`) starts on that project too, or with none (prompt `~ >`). `/ls` lists the server's projects and
+  `/use NAME` switches to one; `/use -` goes back.
+- RCA does not check that your clone shares history with the server's repository: what a `/pull` applies to it is
+  your call. `/pull` still checks every file for conflicts and can be undone with `/undo`, and
+  `/import-commits` brings server commits over to align the history.
+- `/doctor` has *Project selected*, *Projects root* and *Local Git working tree* checks.
 
 Rules:
 
@@ -521,11 +519,10 @@ Rules:
 - The token comes from `RCA_TOKEN` or `--token` at run time, or from a file written by `rca init` (readable by
   you only). It is masked in `rca config`, logs and job output. Prefer the environment variable on shared
   machines.
-- Keep configuration and TLS files **outside** the exposed repository.
-- `server.project` is the remote repository and `client.project` is the local clone; the two files normally
-  live on different machines. With several projects the server lists `[projects.<name>] path` and the client
-  maps `[projects.<name>] local_path` (see above); an entry with only `local_path` is ignored by the server, so
-  one file can hold both sides.
+- Keep configuration, TLS, token and state files **outside** the projects root.
+- `server.projects_root` is the folder of repositories on the remote machine and `client.projects_root` the
+  folder of clones on yours. The two files normally live on different machines; one file can hold both sides.
+  `server.exclude` is read from the file only.
 - Legacy `[producer]` / `[consumer]` sections, `client.producer_url`, `GIT_SYNC_*`, `GIT_SYNC_CONFIG`,
   `git-sync.toml`, and `[copilot]` configuration are not read. Use `[server]`, `[client]`, `server_url`, and
   `[agents.<name>]` instead. `GIT_SYNC_*` is still stripped from agent child-process environments as a safety
@@ -573,14 +570,17 @@ Then, from the client, run `/doctor` (the *Agent* line must be `ok`) and try
 
 ## Security model
 
-- **One shared bearer token**, compared in constant time. Whoever holds it can read the exposed repository and
+- **One shared bearer token**, compared in constant time. Whoever holds it can read every repository in the projects root and
   start agent jobs, so treat it as remote code execution on the server account.
 - **Use HTTPS or an SSH tunnel outside a trusted network.** HTTPS: `rca server --tls-cert cert.pem --tls-key
   key.pem` and `rca --ca-cert ca.pem …` on the client (the certificate must match the host name). SSH tunnel:
   `ssh -L 8765:127.0.0.1:8765 user@remote-host`, then point the client at `http://127.0.0.1:8765`.
   `/doctor` warns about plain HTTP to a non-loopback host and about `--insecure`.
 - **Tokens can be limited to projects** (`rca token create NAME --projects a,b`), on top of their scopes. A
-  server with several projects never reveals a path, only names, and never lists projects a token may not use.
+  server never reveals a path, only names, never lists projects a token may not use, and answers requests for
+  them like requests for projects that do not exist.
+- **Anything cloned into the projects root is served.** Keep only repositories you mean to expose there, or hide
+  some with `[server].exclude`. Links out of the folder are never followed.
 - **Docker is not a hardened multi-tenant sandbox; host mode is not isolated at all**; agent tool allowlists
   are not a security boundary; secret redaction only catches literal token text.
 - **Applying files with `/pull`** validates paths (no traversal, no writes into `.git`, no symlinked
@@ -603,11 +603,14 @@ Run `rca doctor` first: each failing check prints the fix below.
 | *Token accepted* fails | Use the same `RCA_TOKEN` on both machines. A server started without a token prints a one-time token at startup. |
 | *Transport security* warns | Serve over HTTPS (`--tls-cert`/`--tls-key`, client `--ca-cert` for a private CA) or use an SSH tunnel. |
 | *Versions compatible* warns or fails | Upgrade the older side (update the checkout and run `pip install -U .`, or install the newer wheel). A different API or major version fails; a different minor version only warns. |
-| *Project selected* fails: the server exposes several projects | Choose one: `rca --use NAME …`, `client.use` / `RCA_CLIENT_USE`, or map this clone with `[projects.NAME] local_path = "…"` (`rca init` writes it). `rca projects` lists the names. |
-| `no local mapping for project 'X'` | Add `[projects.X] local_path = "path to your clone of X"` to the client file. `/use` refuses unmapped projects so a pull cannot land in another project's clone. |
-| `unknown project 'X'` (404) | The name is not exposed to this token. Check `rca projects`; the token may be limited with `--projects`. |
+| *Project selected* warns, or `no project selected` | Run the command from inside `<projects_root>/NAME`, or start a session (`rca`) and switch with `/use NAME`. `rca ls` lists the server's projects. |
+| `no project with name "X" on the server` | The server has no Git repository named `X` directly in its projects root, or this token may not use it (`--projects`). Check `rca ls`; a fresh clone on the server shows up within seconds. |
+| *Projects root* fails | Set `[client].projects_root` (or `--projects-root`) to the folder that holds your clones. |
+| `project 'X' has no local clone yet`, or *Local Git working tree* warns | Clone or copy the project to `<projects_root>/X`, with the same folder name as on the server. `/run`, `/jobs` and `/logs` work without it. |
+| `no projects root configured` (`rca server`) | Set `[server].projects_root`, or pass `rca server --projects-root PATH`. |
+| `… was removed in 5.0` | The configuration still uses a 4.x setting; the message names its replacement. See [Upgrading to v5](#upgrading-to-v5). |
 | A job is refused with 409 although nothing runs in this project | `execution.max_concurrent_jobs` is used up by another project. Wait, cancel that job, or raise the limit (Docker runtime only). |
-| *Local Git working tree* fails | `cd` into your local clone, or pass `--project PATH` (`client.project` in the file). |
+| *Local Git working tree* fails | `<projects_root>/X` exists but is not a Git working tree of its own: clone into it or run `git init` there. |
 | *Local Git* fails | Install Git and put `git` on `PATH`. |
 | *Agent* warns: disabled on the server | Add an enabled `[agents.<name>]` entry on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
 | *Agent* fails: missing options | The Copilot CLI is too old. Docker: rebuild with a newer `--build-arg COPILOT_VERSION`. Host: update the executable. |
@@ -632,6 +635,27 @@ Run `rca doctor` first: each failing check prints the fix below.
 | A job is stuck after a forced server kill | A Docker job can leave a container running: `docker rm -f rca-<job-id>`. |
 | Wrong `rca` runs, or an old entry point fails | Reinstall (`pip install -e .`) so the generated `rca` script matches the package. |
 
+## Upgrading to v5
+
+RCA 5.0 replaces per-project configuration with one projects root on each side. Upgrade the client and the
+server together with `pip install -U .` (or install the newer wheel); `rca --version` then shows 5.0.0 on both.
+
+| Removed input (4.x) | Use instead |
+|---|---|
+| `[server].project = "/srv/my-app"`, `rca server --project PATH` | `[server].projects_root = "/srv"`, `rca server --projects-root PATH`: every repository in it is served |
+| `[projects.<name>] path`, `enabled = false` | Folders in `[server].projects_root`; `[server].exclude = ["glob"]` |
+| `[client].project`, `[projects.<name>] local_path`, `rca --project PATH` | `[client].projects_root` (project NAME is `<projects_root>/NAME`); run commands from inside the clone |
+| `[client].use`, `RCA_CLIENT_USE`, `rca --use NAME`, `rca use NAME` | Run commands from inside the project's clone, or `/use NAME` in a session |
+| `/projects`, `rca projects` | `/ls`, `rca ls` |
+
+- A file that still has a removed setting fails with a message naming its replacement.
+- Moving from `project = "/srv/my-app"` to `projects_root = "/srv"` also serves the other repositories in `/srv`.
+  Hide them with `exclude`, or give the server a folder of its own.
+- Job history is kept: without `state_dir`, a project keeps the state folder it had as a 4.x single-project
+  server. With `state_dir`, projects keep their history in `<state_dir>/projects/<name>`.
+- On a 5.0 server, every project route needs `project`, and a project a token may not use answers 404 instead of
+  403.
+
 ## Upgrading to v4
 
 RCA v4 removes legacy commands and settings from 2.x and 3.x. Upgrade both the client and the server, and use the
@@ -642,7 +666,7 @@ current names and schema:
 | `/fetch`, `rca fetch` | `/pull`, `rca pull` |
 | `/copilot`, `rca copilot` | `/run --agent copilot`, `rca run --agent copilot` |
 | `/job <id>`, `rca job` | `/logs <id> --follow`, `rca logs <id> --follow` |
-| `/cd` or naming a remote project as a command argument | `/use NAME` in a session or `rca --use NAME COMMAND` |
+| `/cd` or naming a remote project as a command argument | `/use NAME` in a session (see [Upgrading to v5](#upgrading-to-v5)) |
 | Remote `POST /api/v1/commit` | `POST /api/v1/checkpoint` |
 | `[producer]`, `[consumer]`, `client.producer_url`, `GIT_SYNC_*`, `GIT_SYNC_CONFIG`, `git-sync.toml` | `[server]`, `[client]`, `client.server_url`, supported `RCA_*` variables, `remote-code-assistant.toml` |
 | `[copilot]`, `RCA_COPILOT_*` | `[agents.copilot]` in the server TOML file |
@@ -661,6 +685,9 @@ when they are no longer needed. Upgrade the client and server together, update t
 - **Copilot is the only bundled provider.** The multi-agent infrastructure supports registered adapters via
   `[agents.*]`; Claude and other adapters are not bundled. See [docs/agents.md](docs/agents.md#configuring-agents).
   Each project runs one job at a time across its agents; parallel jobs across projects require Docker.
+- **A project is a folder directly inside the projects root.** Renaming the folder makes it a new project with a
+  new job history. Nested repositories are not projects, and the clone must have the same folder name as on the
+  server.
 - **`/undo` reverses only pulls made by 3.1 or later**, and only the newest ten transactions are kept. It cannot
   restore a file whose backup you deleted.
 - **One active job per project** (and at most `execution.max_concurrent_jobs` across projects). Jobs, logs and
@@ -676,7 +703,8 @@ when they are no longer needed. Upgrade the client and server together, update t
 
 | Release | Theme | Contents |
 |---|---|---|
-| 4.0.2 (current) | Commit import | [`/import-commits N`](#importing-commits-already-made-on-the-server) cherry-picks server commits locally without pushing. |
+| 5.0.0 (current) | Projects root | One `projects_root` per side; projects found while the server runs; `/ls` and `/use NAME`; the project comes from the folder you are in; `GET /api/v1/projects/{name}`; `[server].exclude`. Per-project settings removed. |
+| 4.0.2 | Commit import | [`/import-commits N`](#importing-commits-already-made-on-the-server) cherry-picks server commits locally without pushing. |
 | 4.0.0 | Multi-agent and cleanup | `[agents.*]` configuration, registered provider adapters, and per-provider routing and capabilities. Copilot is the only bundled provider. Legacy aliases, settings and `/api/v1/commit` were removed; `/commit` is local only. |
 | 3.4 | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |
 | 3.3 | Operate it as a service | Persistent jobs and logs, audit log, scoped tokens (`read`/`run`/`checkpoint`), rate limiting, notifications, service units. |

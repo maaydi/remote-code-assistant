@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import socket
 import threading
@@ -59,8 +60,14 @@ def live_agent(repo_pair, **agent_options):
         yield remote, local, url, manager
 
 
+def _enter(local):
+    """Commands run on the project whose folder the current directory is in (the fixture restores the cwd)."""
+    os.chdir(local)
+
+
 def _options(local, url):
-    return ["--server", url, "--project", str(local), "--token", TOKEN]
+    _enter(local)
+    return ["--server", url, "--token", TOKEN]
 
 
 def _strip_ansi(output: str) -> str:
@@ -82,7 +89,7 @@ def test_shell_preview_decline_and_recover_from_unknown_command(live_rca, monkey
     result = runner.invoke(
         app,
         _options(local, url),
-        input=("/help\n/projects\n/status\n/pull --dry-run\n/pull\nn\n/not-a-command\n/help pull\n/exit\n"),
+        input=("/help\n/ls\n/status\n/pull --dry-run\n/pull\nn\n/not-a-command\n/help pull\n/exit\n"),
     )
     assert result.exit_code == 0, result.output
     assert "my-app >" in result.output
@@ -230,16 +237,17 @@ def test_client_init_discovers_project_and_pulls_into_current_clone(live_rca, mo
         options = ["--server-url", url, "--token", TOKEN]
     initialized = runner.invoke(app, ["init", *options])
     assert initialized.exit_code == 0, initialized.output
-    assert "Remote project: my-app" in initialized.output
+    assert "Server projects: my-app" in initialized.output
+    assert f"Projects root: {local.parent.resolve()}" in initialized.output
     settings = load_settings()
-    assert settings.client.project == local
-    assert settings.server.project is None
+    assert settings.client.projects_root.resolve() == local.parent.resolve()
+    assert settings.server.projects_root is None
     assert settings.token == TOKEN
-    result = runner.invoke(app, input="/status\n/projects\n/use other\n/pull --yes\n/exit\n")
+    result = runner.invoke(app, input="/status\n/ls\n/use other\n/pull --yes\n/exit\n")
     assert result.exit_code == 0, result.output
     assert "my-app >" in result.output
-    assert "unknown project 'other'" in result.output
-    assert "  my-app" in result.output
+    assert 'no project with name "other" on the server' in result.output
+    assert "* my-app" in result.output
     assert tree_snapshot(local) == tree_snapshot(remote)
 
 
@@ -272,7 +280,7 @@ def test_init_authentication_failure_does_not_write_configuration(live_rca, monk
         assert not target.exists()
 
 
-def test_client_init_requires_local_git_clone(live_rca, tmp_path):
+def test_client_init_requires_an_existing_projects_root(live_rca, tmp_path):
     _, _, url = live_rca
     target = tmp_path / "failed.toml"
     result = runner.invoke(
@@ -285,10 +293,12 @@ def test_client_init_requires_local_git_clone(live_rca, tmp_path):
             url,
             "--token",
             TOKEN,
+            "--projects-root",
+            str(tmp_path / "missing"),
         ],
     )
-    assert result.exit_code != 0
-    assert "not inside a Git working tree" in result.output
+    assert result.exit_code == 2
+    assert "projects root is not a directory" in result.output
     assert not target.exists()
 
 
@@ -418,11 +428,10 @@ def test_help_screens_use_the_new_vocabulary_and_hide_deprecated_names(live_rca)
         "commit",
         "prompts",
         "status",
-        "projects",
-        "use",
+        "ls",
     ):
         assert re.search(rf"^[│ ]\s*{name}\s", top_help, re.M), name
-    for name in ("fetch", "copilot", "job"):
+    for name in ("fetch", "copilot", "job", "projects", "use"):
         assert not re.search(rf"^[│ ]\s*{name}\s", top_help, re.M), name
     shell = runner.invoke(app, _options(local, url), input="/help\n/exit\n").output
     for word in ("fetch", "producer", "consumer", "change set", "copilot"):
@@ -514,11 +523,10 @@ def test_piped_shell_returns_failed_job_exit_code(repo_pair):
 
 def test_exit_code_3_when_the_server_is_unreachable_or_rejects_the_token(live_rca):
     _, local, url = live_rca
-    unreachable = runner.invoke(
-        app, ["--server", "http://127.0.0.1:1", "--project", str(local), "--token", TOKEN, "status"]
-    )
+    _enter(local)
+    unreachable = runner.invoke(app, ["--server", "http://127.0.0.1:1", "--token", TOKEN, "status"])
     assert unreachable.exit_code == 3 and "cannot reach server" in unreachable.output
-    rejected = runner.invoke(app, ["--server", url, "--project", str(local), "--token", "wrong", "status"])
+    rejected = runner.invoke(app, ["--server", url, "--token", "wrong", "status"])
     assert rejected.exit_code == 3 and "rejected the token" in rejected.output
 
 
@@ -646,8 +654,9 @@ def test_server_command_uses_new_configuration_and_api(repo, tmp_path, monkeypat
             assert response.json() == {"projects": [repo.name]}
 
     monkeypatch.setattr("remote_code_assistant.server.startup.uvicorn.run", run)
-    result = runner.invoke(app, ["--config", str(config), "server", "--project", str(repo)])
+    result = runner.invoke(app, ["--config", str(config), "server", "--projects-root", str(repo.parent)])
     assert result.exit_code == 0, result.output
+    assert f"serving projects from {repo.parent.resolve()} (1 found: {repo.name})" in result.output
     assert captured["port"] == 9876
     assert captured["host"] == "127.0.0.1"
 
@@ -707,6 +716,7 @@ def test_doctor_json_on_a_healthy_setup_exits_0(repo_pair):
         "project": "ok",
         "tls": "ok",
         "version": "ok",
+        "projects_root": "ok",
         "local_repo": "ok",
         "git": "ok",
         "agent": "ok",
@@ -733,21 +743,22 @@ def test_doctor_reports_an_unreachable_server_and_exits_1(repo_pair):
     assert as_json.exit_code == 1
     checks = {check["id"]: check["status"] for check in json.loads(as_json.stdout)["checks"]}
     assert checks["server"] == "fail" and checks["token"] == checks["agent"] == "skip"
-    assert checks["git"] == checks["local_repo"] == "ok"
+    assert checks["git"] == checks["projects_root"] == "ok"
+    assert checks["local_repo"] == "skip"  # which project this folder is comes from the server
 
 
 def test_doctor_with_no_server_configured_is_a_finding_not_a_usage_error(repo_pair):
     _, local = repo_pair
-    result = runner.invoke(app, ["--project", str(local), "doctor"])
+    _enter(local)
+    result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1, result.output
     assert "no server URL is configured" in result.output and "rca init --server-url" in result.output
 
 
 def test_doctor_names_a_wrong_token(live_rca):
     _, local, url = live_rca
-    result = runner.invoke(
-        app, ["--server", url, "--project", str(local), "--token", "wrong-token-0123456789", "doctor"]
-    )
+    _enter(local)
+    result = runner.invoke(app, ["--server", url, "--token", "wrong-token-0123456789", "doctor"])
     assert result.exit_code == 1, result.output  # doctor's own contract: 0 or 1, never 3
     assert "rejected the token" in result.output and "Use the same RCA_TOKEN on both machines" in result.output
 

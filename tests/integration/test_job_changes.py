@@ -209,7 +209,7 @@ def test_pull_job_command_resolves_a_prefix_and_applies_only_that_job(remote_ser
     api, remote, local, client = remote_served
     job_id = run_job(api, remote, "job-a.txt")
     write(remote, "later.txt", "not for this pull\n")
-    context = CommandContext(client, local, default_registry())
+    context = CommandContext(client, local.parent, default_registry())
     context.connection.metadata.project = remote.name
 
     context.registry.dispatch(f"/pull --job {job_id[:8]} --yes", context)
@@ -220,7 +220,7 @@ def test_pull_job_command_resolves_a_prefix_and_applies_only_that_job(remote_ser
 
 def test_pull_job_rejects_no_untracked_before_contacting_the_server(remote_served, monkeypatch):
     _, _, local, client = remote_served
-    context = CommandContext(client, local, default_registry())
+    context = CommandContext(client, local.parent, default_registry())
     context.connection.metadata.project = "my-app"
 
     def fail(*args, **kwargs):
@@ -254,7 +254,7 @@ def test_review_loop_job_to_branch_to_local_commit(repo_pair, capsys):
     manager = JobManager(service, WritingAgent(remote), copilot_agent_config(enabled=True), "REDACTED")
     with TestClient(create_app(service, TOKEN, jobs=manager)) as api:
         job_id = run_job(api, remote, "job-a.txt")
-        context = CommandContext(HttpClient("http://testserver", TOKEN, http_client=api), local, default_registry())
+        context = CommandContext(HttpClient("http://testserver", TOKEN, http_client=api), local.parent, default_registry())
         context.connection.metadata.project = remote.name
         branch_name = f"rca/{job_id[:8]}"
 

@@ -9,7 +9,7 @@ from remote_code_assistant.client.commands.help import Help
 from remote_code_assistant.client.commands.import_commits import ImportCommits
 from remote_code_assistant.client.commands.info import Info
 from remote_code_assistant.client.commands.jobs import Cancel, Jobs, Logs
-from remote_code_assistant.client.commands.projects import Projects
+from remote_code_assistant.client.commands.ls import Ls
 from remote_code_assistant.client.commands.prompts import Prompts
 from remote_code_assistant.client.commands.pull import Pull
 from remote_code_assistant.client.commands.registry import Alias, CommandRegistry
@@ -25,9 +25,9 @@ def default_registry() -> CommandRegistry:
             Help(),
             Info(),
             Doctor(),
+            Ls(),
             Use(),
             Exit(),
-            Projects(),
             Status(),
             Jobs(),
             Logs(),
