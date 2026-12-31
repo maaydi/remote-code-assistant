@@ -25,10 +25,10 @@ that scope only to clients you trust to run code in that environment.
 | Checkpoint guard | `server/commit.py` | The server re-checks its HEAD and changed files against the snapshot the client verified, and refuses while a job runs. Nothing is pushed. |
 | No generic execution endpoint | API design | The only way to run a process is a job, whose command line is built by the server from fixed templates plus the prompt. |
 | Child-process environment | `server/runtime.py` | `RCA_*` and `GIT_SYNC_*` are removed before an agent starts, so it cannot read the server token; `GIT_SYNC_*` is not a supported configuration prefix. |
-| Token redaction | `server/jobs.py` | Literal occurrences of the server token and the Copilot token are removed from captured job output. |
+| Token redaction | `server/jobs.py` | Captured job output and errors mask known server and provider credentials, including both `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` when set for an enabled Claude agent. |
 | No native script wrappers on Windows | `server/runtime.py` | `.cmd`, `.bat` and `.ps1` executables are rejected so prompts are never interpreted by a shell. |
 | Config files | `rca init` | Written readable by you only; `rca config`, logs and error text mask the token. |
-| `/capabilities` text | `server/capabilities.py` | Reasons are stripped of project and home directories and of the job token, and cut at 300 characters. |
+| `/capabilities` text | `server/capabilities.py` | Reasons are stripped of project and home directories and known credentials, and cut at 300 characters. |
 
 ## What it does not protect against
 
@@ -40,16 +40,22 @@ Be explicit about these when deciding who may hold a token and where the server 
 - **Docker is not a hardened multi-tenant sandbox.** The container has a read-only root, a non-root user, dropped
   capabilities, no privilege escalation and resource limits, but outbound and local network access are allowed,
   and the temporary workspace includes Git-ignored project files, which the agent can read. Protect host
-  services, never expose the Docker API over TCP, and use a network firewall where needed. Only the Copilot
-  token is passed into the container.
+  services, never expose the Docker API over TCP, and use a network firewall where needed. Only the active
+  agent's credential (`COPILOT_GITHUB_TOKEN` for Copilot; `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for
+  Claude) is passed into the container.
+- **Claude reads project-local configuration.** RCA does not use Claude's `--bare` mode, so Claude Code can read
+  `.claude/` settings and `.mcp.json` from the workspace. For untrusted repositories, rely on Docker isolation,
+  not the tool allowlist, and do not use host mode.
 - **Host mode has no isolation.** The agent has the server account's files, credentials, Git metadata and
   network access, and can rewrite repository history. Use a dedicated non-administrator account, trusted
   clients and a restricted tool allowlist. Removing `RCA_*` from the environment does not protect credentials
   stored in files or the account profile.
 - **Tool allowlists (`[agents.<name>].allowed_tools`) are not a security boundary.** They limit what the agent CLI asks
   permission for; an allowed shell command can start other commands. A client authorized to run jobs can use
-  `--allow-all` to replace the allowlist for a job and approve all Copilot tools, paths and URLs. This does not
-  remove Docker/OS restrictions, but is particularly dangerous in unisolated host mode.
+  `--allow-all` to replace the allowlist for a job and approve all agent tools (`--allow-all` on Copilot;
+  `--dangerously-skip-permissions` on Claude). On Claude, `--permission-prompts=none` automatically denies
+  interactive approval prompts so unattended runs never hang. This does not remove Docker/OS restrictions, but
+  is particularly dangerous in unisolated host mode.
 - **Redaction is literal.** Encoded or transformed secrets (base64, split, reversed) in job output are not
   detected. Tests pin the literal behavior; this limitation is documented here. Secrets stored in browser or OS
   credential stores in host mode cannot be redacted reliably.

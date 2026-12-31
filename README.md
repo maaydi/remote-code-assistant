@@ -19,11 +19,11 @@
 
 ## What it is
 
-**Remote Code Assistant (RCA)** lets you drive a coding agent (GitHub Copilot CLI today) that is installed on a
-**remote machine** from the terminal of a **local machine** that has no agent installed, and bring the agent's
-changes back into your **local Git clone** for review and commit.
+**Remote Code Assistant (RCA)** lets you drive a coding agent (GitHub Copilot CLI or Claude Code CLI) that is
+installed on a **remote machine** from the terminal of a **local machine** that has no agent installed, and bring
+the agent's changes back into your **local Git clone** for review and commit.
 
-This guide covers **RCA v5**. The HTTP API is still **v1**.
+This guide covers **RCA v6**. The HTTP API is still **v1**.
 
 ```text
   LOCAL machine (rca client)                         REMOTE machine (rca server)
@@ -64,6 +64,8 @@ agent to use `/run`; `/status` and `/pull` work without one.
   [installation](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) and
   [authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
   guides. A GitHub Copilot subscription is required.
+- Claude Code CLI (optional): `@anthropic-ai/claude-code` (`claude`), using `ANTHROPIC_API_KEY`,
+  `CLAUDE_CODE_OAUTH_TOKEN`, or `claude auth login` in host mode.
 - Docker with Linux containers, if you choose the (default) Docker runtime. See [Agent setup](#agent-setup).
 
 ### 1. Install (both machines)
@@ -369,6 +371,12 @@ and `/help <command>` for details.
 | `/checkpoint -m "msg" [--author "Name <email>"] [--no-verify] [--yes \| -y]` | **remote** (write) | Commit already-pulled changes in the server repository (`--no-verify` skips its hooks). Never pushes. |
 | `/exit` (`/quit`) | — | Close the session. |
 
+To run Claude Code instead of Copilot (with `--allow-all` bypassing tool permission prompts):
+
+```text
+/run "Implement the next task and run the tests" --agent claude --model sonnet --allow-all
+```
+
 To use Copilot Fusion with high effort and all tool, path and URL permissions:
 
 ```text
@@ -381,12 +389,13 @@ Or from PowerShell:
 rca run "Implement the next task and run the tests" --agent copilot --model fusion --fusion-tier high --allow-all
 ```
 
-`--fusion-tier` accepts `standard`, `high` or `max` and requires `--model fusion`. Without it, Copilot chooses
-its default tier. `--allow-all` replaces the server's configured tool allowlist for that job and approves all
-Copilot tools, paths and URLs; use it only for trusted tasks. Docker/OS restrictions still apply, but host mode
-has no isolation. Without `--allow-all`, the configured allowlist is unchanged. Both client and server must
-support these options, and the server's Copilot CLI must support the requested flags; otherwise the job fails
-explicitly. `--dry-run` checks flag support without starting Copilot.
+`--fusion-tier` accepts `standard`, `high` or `max` and requires `--model fusion` (Copilot only; rejected by
+`claude`). Without it, Copilot chooses its default tier. `--allow-all` replaces the server's configured tool
+allowlist for that job (`--allow-all` on Copilot, `--dangerously-skip-permissions` on Claude); use it only for
+trusted tasks. Docker/OS restrictions still apply, but host mode has no isolation. Without `--allow-all`, each
+provider's configured allowlist is unchanged. Both client and server must support these options, and the server's
+agent CLI must support the requested flags; otherwise the job fails explicitly. `--dry-run` checks flag support
+without starting the agent.
 
 Option rules are the same everywhere: unknown, repeated or valueless options are rejected. A task that begins with
 a dash is written `/run --prompt "-fix the bug"` (in the session, `/run -- "-fix the bug"` also works). `/pull --dry-run` never writes anything; `--yes` skips the confirmation but **not** the
@@ -435,6 +444,10 @@ port = 8765
 [security]
 # Prefer RCA_TOKEN over storing the token here.
 
+[execution]
+default_agent = "copilot"           # or "claude"
+enabled_agents = "copilot,claude"   # comma-separated list (or set enabled = true on [agents.<name>])
+
 [agents.copilot]
 enabled = false
 runtime = "docker"                  # or "host" (no isolation)
@@ -444,6 +457,15 @@ timeout = 1800
 max_timeout = 3600
 allowed_tools = "write,shell(git:*),shell(python:*),shell(pytest:*),shell(npm:*)"
 # max_output_bytes, max_workspace_bytes, max_file_bytes, max_jobs
+
+[agents.claude]
+enabled = false
+runtime = "docker"                  # or "host" (no isolation)
+executable = "claude"
+image = "rca-claude:latest"
+timeout = 1800
+max_timeout = 3600
+allowed_tools = "Read,Edit,Write,Glob,Grep,Bash(git *),Bash(python *),Bash(pytest *),Bash(npm *)"
 ```
 
 Client file (local machine):
@@ -534,34 +556,38 @@ Execution is **disabled by default**. The server administrator enables it and ch
 choose or change it. Setup details, limits and the design note are in [docs/agents.md](docs/agents.md).
 Short version:
 
-**Docker runtime (default, recommended).** Build the image once on the remote machine, add `[agents.copilot]`
-with `enabled = true` and `runtime = "docker"` to the server config, and give the server a fine-grained GitHub
-token with the *Copilot Requests* permission:
+**Docker runtime (default, recommended).** Build the image(s) once on the remote machine, enable the agent(s)
+via `[agents.<name>]` or `[execution].enabled_agents`, and give the server the provider credential
+(`COPILOT_GITHUB_TOKEN` for Copilot; `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude):
 
 ```bash
 docker build -t rca-copilot:latest docker/copilot
+docker build -t rca-claude:latest docker/claude
 export COPILOT_GITHUB_TOKEN='<copilot-token>'
+export ANTHROPIC_API_KEY='<anthropic-api-key>'
 rca server --config server.toml --host 0.0.0.0
 ```
 
 ```powershell
 docker build -t rca-copilot:latest docker/copilot
+docker build -t rca-claude:latest docker/claude
 $env:COPILOT_GITHUB_TOKEN = '<copilot-token>'
+$env:ANTHROPIC_API_KEY = '<anthropic-api-key>'
 rca server --config server.toml --host 0.0.0.0
 ```
 
 **Host runtime (no isolation).** Runs the installed CLI directly in the server repository with the server
-account's Copilot login. Configure the runtime in `[agents.<name>]`; the server requires at least one enabled
-Docker agent alongside a host-runtime agent. See [docs/agents.md](docs/agents.md) for this restriction and the
-risks before enabling it.
+account's login (`copilot login` or `claude auth login`). Configure the runtime in `[agents.<name>]`; the server
+requires at least one enabled Docker agent alongside a host-runtime agent. See [docs/agents.md](docs/agents.md)
+for this restriction and the risks before enabling it.
 
 ```bash
-copilot login                        # once, as the account that runs the server
+copilot login                        # or: claude auth login
 rca server --config server.toml
 ```
 
 ```powershell
-copilot login
+copilot login                        # or: claude auth login
 rca server --config server.toml
 ```
 
@@ -612,11 +638,11 @@ Run `rca doctor` first: each failing check prints the fix below.
 | A job is refused with 409 although nothing runs in this project | `execution.max_concurrent_jobs` is used up by another project. Wait, cancel that job, or raise the limit (Docker runtime only). |
 | *Local Git working tree* fails | `<projects_root>/X` exists but is not a Git working tree of its own: clone into it or run `git init` there. |
 | *Local Git* fails | Install Git and put `git` on `PATH`. |
-| *Agent* warns: disabled on the server | Add an enabled `[agents.<name>]` entry on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
-| *Agent* fails: missing options | The Copilot CLI is too old. Docker: rebuild with a newer `--build-arg COPILOT_VERSION`. Host: update the executable. |
-| *Agent* fails: `COPILOT_GITHUB_TOKEN` | Set `COPILOT_GITHUB_TOKEN` in the server's environment and restart the server. |
-| *Agent* fails (host runtime) | Install the native Copilot CLI, run `copilot login` as the account running the server, and set `executable` in the matching `[agents.<name>]` entry if needed. |
-| *Agent* fails (Docker runtime) | Start Docker (Linux containers) and build the image: `docker build -t rca-copilot:latest docker/copilot`. |
+| *Agent* warns: disabled on the server | Add an enabled `[agents.<name>]` entry or `[execution].enabled_agents` on the server (see [Agent setup](#agent-setup)). `/status` and `/pull` work without it. |
+| *Agent* fails: missing options | The agent CLI is too old. Docker: rebuild with `--build-arg COPILOT_VERSION` or `--build-arg CLAUDE_CODE_VERSION`. Host: update the executable. |
+| *Agent* fails: `COPILOT_GITHUB_TOKEN` / `ANTHROPIC_API_KEY` | Set `COPILOT_GITHUB_TOKEN` (Copilot) or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` (Claude) in the server's environment and restart the server. |
+| *Agent* fails (host runtime) | Install the native CLI (`copilot` or `claude`), run `copilot login` or `claude auth login` as the account running the server, and set `executable` in `[agents.<name>]` if needed. |
+| *Agent* fails (Docker runtime) | Start Docker (Linux containers) and build the image (`docker build -t rca-copilot:latest docker/copilot` or `docker build -t rca-claude:latest docker/claude`). Disabled agents do not fail `/doctor`. |
 | *Old backups* note | Backups from a 2.x pull remain in `.git/git-sync/backups`; nothing reads them any more. Delete them when you no longer need them. |
 | `/pull` reports conflicts (exit 4), nothing applied | Commit or stash local edits, or use `/pull --skip-conflicts` or `/pull --force` (backs up replaced files first). `/diff` shows what would be overwritten. |
 | `/undo` reports files changed since the pull (exit 4) | Save or commit those files, or use `/undo --force` (their current content is backed up first). |
@@ -682,8 +708,8 @@ when they are no longer needed. Upgrade the client and server together, update t
 
 **Known limitations**:
 
-- **Copilot is the only bundled provider.** The multi-agent infrastructure supports registered adapters via
-  `[agents.*]`; Claude and other adapters are not bundled. See [docs/agents.md](docs/agents.md#configuring-agents).
+- **Copilot and Claude are the bundled providers.** Additional adapters can be registered via
+  `register_agent_factory()` and `[agents.*]`. See [docs/agents.md](docs/agents.md#configuring-agents).
   Each project runs one job at a time across its agents; parallel jobs across projects require Docker.
 - **A project is a folder directly inside the projects root.** Renaming the folder makes it a new project with a
   new job history. Nested repositories are not projects, and the clone must have the same folder name as on the
@@ -703,7 +729,8 @@ when they are no longer needed. Upgrade the client and server together, update t
 
 | Release | Theme | Contents |
 |---|---|---|
-| 5.0.0 (current) | Projects root | One `projects_root` per side; projects found while the server runs; `/ls` and `/use NAME`; the project comes from the folder you are in; `GET /api/v1/projects/{name}`; `[server].exclude`. Per-project settings removed. |
+| 6.0.0 (current) | Built-in Claude Code | Built-in `claude` provider (`ClaudeAgent`), `docker/claude/Dockerfile` (`rca-claude:latest`), `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` & `claude auth login` support, `[execution].enabled_agents` & `[execution].default_agent`, enabled-only `/doctor` checks, `--agent` tab completion. |
+| 5.0.0 | Projects root | One `projects_root` per side; projects found while the server runs; `/ls` and `/use NAME`; the project comes from the folder you are in; `GET /api/v1/projects/{name}`; `[server].exclude`. Per-project settings removed. |
 | 4.0.2 | Commit import | [`/import-commits N`](#importing-commits-already-made-on-the-server) cherry-picks server commits locally without pushing. |
 | 4.0.0 | Multi-agent and cleanup | `[agents.*]` configuration, registered provider adapters, and per-provider routing and capabilities. Copilot is the only bundled provider. Legacy aliases, settings and `/api/v1/commit` were removed; `/commit` is local only. |
 | 3.4 | Multi-project | `[projects.<name>]` registry, `/use`, per-project locks, `max_concurrent_jobs`, client `local_path` mapping, project-limited tokens. |

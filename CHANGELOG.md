@@ -4,6 +4,41 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [6.0.0] - 2026-12-31
+
+### Added
+- Built-in **Claude Code** (`claude`) provider adapter (`ClaudeAgent` in `server/agents.py`) alongside `copilot`,
+  registered out of the box with Docker (`docker/claude/Dockerfile`, default image `rca-claude:latest`) and
+  host (`runtime = "host"`, `executable = "claude"`) support.
+- Native Claude credentials (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) with container `CLAUDE_CONFIG_DIR=/tmp/claude`,
+  automatic literal log/error redaction, and `claude auth login` support in host mode.
+- `[execution].enabled_agents` (`RCA_EXECUTION_ENABLED_AGENTS`): comma-separated list of agents to enable
+  (e.g. `"copilot,claude"`), alongside `[agents.<name>]` tables.
+- `[execution].default_agent` (`RCA_EXECUTION_DEFAULT_AGENT`): choose `"copilot"` (default) or `"claude"` as the
+  server's default agent.
+- `--agent` tab completion in the TUI shell (`RcaCompleter`) and multi-agent display in `/info`.
+
+### Changed
+- `AgentConfig` resolves provider-specific default `executable` (`"claude"` for `claude`) and `allowed_tools`
+  (`Read,Edit,Write,Glob,Grep,Bash(git *),Bash(python *),Bash(pytest *),Bash(npm *)` for `claude`) when not
+  explicitly configured. `--allow-all` (and `allowed_tools = "all"`) maps to `--dangerously-skip-permissions` on
+  `claude`; `--fusion-tier` remains Copilot-only and is rejected for `claude`.
+- `/doctor` checks **only enabled agents**: disabled or unconfigured providers never fail `/doctor`; when multiple
+  agents are enabled (e.g. `copilot,claude`), all enabled agents must be ready for `/doctor` to pass.
+- `DockerRuntime` uses provider-specific container directories (`COPILOT_HOME=/tmp/copilot` for Copilot,
+  `CLAUDE_CONFIG_DIR=/tmp/claude` for Claude) and `HostRuntime`/`DockerRuntime` report provider-specific CLI
+  diagnostics.
+
+### Fixed
+- `create_agent_instance()` no longer overwrites `runtime = "host"` agent settings with a default Docker Copilot
+  configuration.
+
+### Upgrade
+- Upgrade the client and server together (`pip install -U .` or `pip install -e .` in a development checkout) so
+  `rca --version` reports `6.0.0`.
+- To enable Claude on the server, build `docker build -t rca-claude:latest docker/claude`, set `ANTHROPIC_API_KEY`
+  (or `CLAUDE_CODE_OAUTH_TOKEN`), and configure `[agents.claude]` or `[execution].enabled_agents`.
+
 ## [5.0.0] - 2026-12-31
 
 ### Added
